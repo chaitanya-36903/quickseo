@@ -20,7 +20,10 @@ export default function App() {
       <Navbar onOpenSettings={() => setSettingsOpen(true)} hasAiKey={hasAiKey} />
 
       <div className="flex-1">
-        <PublishStudio geminiSettings={geminiSettings} />
+        <PublishStudio
+          geminiSettings={geminiSettings}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
       </div>
 
       <footer className="border-t border-slate-200/80 bg-white py-4 px-4 text-center text-xs text-slate-500">

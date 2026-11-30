@@ -57,7 +57,7 @@ function getBreadcrumb(url) {
   }
 }
 
-export default function PublishStudio({ geminiSettings }) {
+export default function PublishStudio({ geminiSettings, onOpenSettings }) {
   // 10-second input state (starts clean & empty!)
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
@@ -81,6 +81,8 @@ export default function PublishStudio({ geminiSettings }) {
   const [variation, setVariation] = useState(0);
   const [editedPosts, setEditedPosts] = useState({ linkedIn: '', whatsApp: '', xThread: null });
   const [editingPlatform, setEditingPlatform] = useState(null); // 'linkedin' | 'whatsapp' | 'x' | null
+
+  const hasGeminiKey = Boolean(geminiSettings.enabled && geminiSettings.apiKey);
 
   // Rule-based package computed from current inputs
   const basePackage = useMemo(() => {
@@ -139,8 +141,8 @@ export default function PublishStudio({ geminiSettings }) {
   // Live URL fetch helper
   const runUrlFetch = async (candidateUrl, forceReplace = false) => {
     const clean = normalizeUrl(candidateUrl);
-    if (!isValidHttpUrl(clean)) return;
-    if (!forceReplace && lastFetchedUrlRef.current === clean) return;
+    if (!isValidHttpUrl(clean)) return null;
+    if (!forceReplace && lastFetchedUrlRef.current === clean) return null;
     lastFetchedUrlRef.current = clean;
 
     setUrlStatus({ state: 'loading', message: 'Reading link preview...' });
@@ -169,8 +171,10 @@ export default function PublishStudio({ geminiSettings }) {
             ? 'Loaded live page title & description'
             : 'Extracted title from URL slug (site blocked live fetch)',
       });
+      return meta;
     } catch {
       setUrlStatus({ state: 'error', message: 'Could not read URL — paste your title below' });
+      return null;
     }
   };
 
@@ -185,36 +189,71 @@ export default function PublishStudio({ geminiSettings }) {
     return () => clearTimeout(timer);
   }, [url]);
 
+  const runGeminiOptimize = async ({
+    nextStyle = postStyle,
+    nextVariation = variation,
+    t = title,
+    d = rawDraft,
+    kw = keyword,
+    u = url,
+  } = {}) => {
+    if (!hasGeminiKey) return;
+    setIsOptimizing(true);
+    setAiNote('');
+    try {
+      const res = await optimizeAllWithGemini(geminiSettings.apiKey, {
+        title: t,
+        rawDraft: d,
+        keyword: kw,
+        url: u,
+        postStyle: nextStyle,
+        variation: nextVariation,
+      });
+      setGeminiOverride(res);
+      setAiNote('✨ Written & scored by Google Gemini AI');
+    } catch (err) {
+      setGeminiOverride(null);
+      setAiNote(`Gemini error (${err.message}) — showing instant browser engine.`);
+    } finally {
+      setIsOptimizing(false);
+    }
+  };
+
   const handleOptimize = async (e) => {
     e?.preventDefault();
     if (!title.trim() && !rawDraft.trim() && !url.trim()) return;
 
     setEditedSeoTitle('');
     setEditedMeta('');
+    setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
+    setEditingPlatform(null);
     setAiNote('');
+
+    let nextTitle = title;
+    let nextDraft = rawDraft;
+    let nextKw = keyword;
+    let nextUrl = url;
 
     // If URL hasn't been fetched yet, fetch first if valid
     if (url.trim() && isValidHttpUrl(url) && lastFetchedUrlRef.current !== normalizeUrl(url)) {
-      await runUrlFetch(url);
+      const fetched = await runUrlFetch(url);
+      if (fetched) {
+        nextUrl = fetched.url || nextUrl;
+        if (!nextTitle.trim() && fetched.title) nextTitle = fetched.title;
+        if (!nextDraft.trim() && fetched.description) nextDraft = fetched.description;
+        if (!nextKw.trim() && fetched.keyword) nextKw = fetched.keyword;
+      }
     }
 
-    if (geminiSettings.enabled && geminiSettings.apiKey) {
-      setIsOptimizing(true);
-      try {
-        const res = await optimizeAllWithGemini(geminiSettings.apiKey, {
-          title,
-          rawDraft,
-          keyword,
-          url,
-        });
-        setGeminiOverride(res);
-        setAiNote('Enhanced with Gemini AI');
-      } catch (err) {
-        setGeminiOverride(null);
-        setAiNote(`Used instant browser engine (Gemini fallback: ${err.message})`);
-      } finally {
-        setIsOptimizing(false);
-      }
+    if (hasGeminiKey) {
+      await runGeminiOptimize({
+        nextStyle: postStyle,
+        nextVariation: variation,
+        t: nextTitle,
+        d: nextDraft,
+        kw: nextKw,
+        u: nextUrl,
+      });
     } else {
       setGeminiOverride(null);
     }
@@ -289,15 +328,25 @@ export default function PublishStudio({ geminiSettings }) {
           rest: linkedInPost.slice(linkedInIdx + 2),
         };
 
+  const activeHumanScore =
+    typeof geminiOverride?.humanScore === 'number'
+      ? Math.max(0, Math.min(100, Math.round(geminiOverride.humanScore)))
+      : basePackage?.fluff?.humanScore || 85;
+
   const combinedScore = useMemo(() => {
     if (!basePackage) return 0;
+    if (typeof geminiOverride?.seoScore === 'number') {
+      return Math.min(
+        100,
+        Math.max(0, Math.round(geminiOverride.seoScore * 0.6 + liveSnippetEval.score * 0.4))
+      );
+    }
     const baseStructure = basePackage.formatted?.score || 60;
-    const baseHuman = basePackage.fluff?.humanScore || 85;
     return Math.min(
       100,
-      Math.round(liveSnippetEval.score * 0.45 + baseStructure * 0.3 + baseHuman * 0.25)
+      Math.round(liveSnippetEval.score * 0.45 + baseStructure * 0.3 + activeHumanScore * 0.25)
     );
-  }, [basePackage, liveSnippetEval.score]);
+  }, [basePackage, geminiOverride, liveSnippetEval.score, activeHumanScore]);
 
   const htmlMetaTags = `<title>${activeSeoTitle}</title>\n<meta name="description" content="${activeMeta.replace(/"/g, '&quot;')}" />`;
   const faqsText = faqs.map((f, i) => `Q${i + 1}: ${f.q}\nA: ${f.a}`).join('\n\n');
@@ -482,13 +531,39 @@ export default function PublishStudio({ geminiSettings }) {
           >
             {isOptimizing ? (
               <Loader2 className="w-4 h-4 animate-spin" />
+            ) : hasGeminiKey ? (
+              <Sparkles className="w-4 h-4" />
             ) : (
               <Wand2 className="w-4 h-4" />
             )}
             <span>
-              {isOptimizing ? 'Optimizing...' : 'Optimize & Prepare to Share'}
+              {isOptimizing
+                ? 'Writing with Gemini AI...'
+                : hasGeminiKey
+                  ? 'Optimize & Write with Gemini AI'
+                  : 'Optimize & Prepare to Share'}
             </span>
           </button>
+
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2 text-xs">
+            <span className="text-slate-600 truncate">
+              {hasGeminiKey ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-indigo-700">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Gemini AI Active (custom posts & scoring)
+                </span>
+              ) : (
+                'Want AI-written posts & deeper scoring?'
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="font-bold text-indigo-600 hover:text-indigo-700 hover:underline shrink-0 cursor-pointer"
+            >
+              {hasGeminiKey ? 'Settings' : 'Add Google API Key'}
+            </button>
+          </div>
 
           {aiNote && (
             <p className="text-[11px] text-center text-indigo-700 font-medium">{aiNote}</p>
@@ -818,13 +893,18 @@ export default function PublishStudio({ geminiSettings }) {
                           <button
                             key={style.id}
                             type="button"
+                            disabled={isOptimizing}
                             onClick={() => {
                               setPostStyle(style.id);
                               setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
                               setEditingPlatform(null);
-                              if (geminiOverride) setGeminiOverride(null);
+                              if (hasGeminiKey) {
+                                runGeminiOptimize({ nextStyle: style.id, nextVariation: variation });
+                              } else if (geminiOverride) {
+                                setGeminiOverride(null);
+                              }
                             }}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-60 ${
                               postStyle === style.id
                                 ? 'bg-indigo-600 text-white shadow-2xs'
                                 : 'text-slate-600 hover:text-slate-900'
@@ -836,19 +916,41 @@ export default function PublishStudio({ geminiSettings }) {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVariation((v) => v + 1);
-                        setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
-                        setEditingPlatform(null);
-                        if (geminiOverride) setGeminiOverride(null);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-colors cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Rewrite Angle
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {!hasGeminiKey && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                          Use Google API Key
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isOptimizing}
+                        onClick={() => {
+                          const nextVar = variation + 1;
+                          setVariation(nextVar);
+                          setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
+                          setEditingPlatform(null);
+                          if (hasGeminiKey) {
+                            runGeminiOptimize({ nextStyle: postStyle, nextVariation: nextVar });
+                          } else if (geminiOverride) {
+                            setGeminiOverride(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        {isOptimizing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isOptimizing ? 'Writing...' : 'Rewrite Angle'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* LinkedIn Post + First Comment */}
@@ -1045,7 +1147,11 @@ export default function PublishStudio({ geminiSettings }) {
                     <SeoScoreGauge
                       score={combinedScore}
                       title="Publish & SEO Score"
-                      subtitle="Rule-Based Browser Score"
+                      subtitle={
+                        typeof geminiOverride?.seoScore === 'number'
+                          ? 'Gemini AI + Browser Rules'
+                          : 'Rule-Based Browser Score'
+                      }
                     />
                     <div className="flex items-center gap-3">
                       <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5">
@@ -1053,7 +1159,7 @@ export default function PublishStudio({ geminiSettings }) {
                           Human Tone
                         </p>
                         <p className="text-xl font-extrabold text-slate-900">
-                          {basePackage.fluff.humanScore || 95}/100
+                          {activeHumanScore}/100
                         </p>
                       </div>
                       <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5">
@@ -1068,16 +1174,27 @@ export default function PublishStudio({ geminiSettings }) {
                   </div>
 
                   <div>
-                    <div className="flex items-center gap-2 mb-3">
-                      <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                        <GraduationCap className="w-4 h-4" />
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-2">
+                        <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                          <GraduationCap className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">AI SEO Coach</h3>
+                          <p className="text-xs text-slate-500">
+                            Plain-English guide to why each change improves your clicks and ranking
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">AI SEO Coach</h3>
-                        <p className="text-xs text-slate-500">
-                          Plain-English guide to why each change improves your clicks and ranking
-                        </p>
-                      </div>
+                      {!hasGeminiKey && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="text-xs font-bold text-indigo-600 hover:underline shrink-0 cursor-pointer"
+                        >
+                          + Deeper AI Score
+                        </button>
+                      )}
                     </div>
 
                     <ul className="space-y-3">
@@ -1096,10 +1213,23 @@ export default function PublishStudio({ geminiSettings }) {
                           <p className="text-xs text-slate-600 mt-1 leading-relaxed">{item.why}</p>
                         </li>
                       ))}
-                      {basePackage.coachBullets.slice(2).map((item) => (
+
+                      {(geminiOverride?.aiCoachFeedback?.length
+                        ? geminiOverride.aiCoachFeedback.map((item, idx) => ({
+                            id: `ai-${idx}`,
+                            label: item.label,
+                            why: item.why,
+                            status: item.status || 'pass',
+                          }))
+                        : basePackage.coachBullets.slice(2)
+                      ).map((item) => (
                         <li
                           key={item.id}
-                          className="rounded-xl border bg-indigo-50/40 border-indigo-200/70 p-3.5"
+                          className={`rounded-xl border p-3.5 ${
+                            item.status === 'warn'
+                              ? 'bg-amber-50/50 border-amber-200/70'
+                              : 'bg-indigo-50/40 border-indigo-200/70'
+                          }`}
                         >
                           <p className="text-xs font-bold text-slate-900">{item.label}</p>
                           <p className="text-xs text-slate-600 mt-1 leading-relaxed">{item.why}</p>
@@ -1111,7 +1241,9 @@ export default function PublishStudio({ geminiSettings }) {
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
                     <span className="inline-flex items-center gap-1.5">
                       <Code2 className="w-3.5 h-3.5" />
-                      100% transparent browser rules
+                      {typeof geminiOverride?.seoScore === 'number'
+                        ? 'Scored by Google Gemini + pixel rules'
+                        : '100% transparent browser rules'}
                     </span>
                     <CopyButton
                       text={`QuickSEO Score: ${combinedScore}/100\nSEO Title: ${activeSeoTitle}\nMeta: ${activeMeta}`}

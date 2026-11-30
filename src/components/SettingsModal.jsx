@@ -1,10 +1,13 @@
 import { useState } from 'react';
-import { Eye, EyeOff, KeyRound, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import { testGeminiApiKey } from '../utils/geminiClient';
 
 export default function SettingsModal({ onClose, settings, onSave }) {
   const [apiKey, setApiKey] = useState(settings.apiKey || '');
   const [enabled, setEnabled] = useState(Boolean(settings.enabled));
   const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testState, setTestState] = useState({ status: 'idle', message: '' });
 
   const handleSave = (e) => {
     e.preventDefault();
@@ -16,9 +19,36 @@ export default function SettingsModal({ onClose, settings, onSave }) {
     onClose();
   };
 
+  const handleTestAndSave = async () => {
+    const trimmed = apiKey.trim();
+    if (!trimmed) {
+      setTestState({ status: 'error', message: 'Paste your Google Gemini API key above first.' });
+      return;
+    }
+    setTesting(true);
+    setTestState({ status: 'idle', message: '' });
+    try {
+      await testGeminiApiKey(trimmed);
+      setEnabled(true);
+      onSave({ apiKey: trimmed, enabled: true });
+      setTestState({
+        status: 'ok',
+        message: 'Connected! Gemini AI is now active for posts, SEO scores, and coaching.',
+      });
+    } catch (err) {
+      setTestState({
+        status: 'error',
+        message: err?.message || 'Could not verify this key. Check that Gemini API is enabled.',
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
   const handleClear = () => {
     setApiKey('');
     setEnabled(false);
+    setTestState({ status: 'idle', message: '' });
     onSave({ apiKey: '', enabled: false });
   };
 
@@ -37,8 +67,10 @@ export default function SettingsModal({ onClose, settings, onSave }) {
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900">AI Enhancement Settings</h2>
-              <p className="text-xs text-slate-500">100% optional — every tool works free without a key</p>
+              <h2 className="text-base font-bold text-slate-900">Google Gemini AI Settings</h2>
+              <p className="text-xs text-slate-500">
+                Upgrade posts, SEO scoring & coaching with your free Gemini key
+              </p>
             </div>
           </div>
           <button
@@ -55,20 +87,19 @@ export default function SettingsModal({ onClose, settings, onSave }) {
           <div className="rounded-xl bg-emerald-50 border border-emerald-200/80 p-3.5 flex items-start gap-3">
             <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
             <div className="text-xs text-emerald-900 leading-relaxed">
-              <p className="font-bold">Privacy-First, Client-Side Architecture</p>
+              <p className="font-bold">Stored Only in Your Browser</p>
               <p className="mt-0.5 text-emerald-800">
-                Built-in rule-based SEO scoring, pixel previews, fluff stripping, and local templates run directly in
-                your browser with zero servers. If you add a free Gemini API key below, it stays only in your browser’s
-                local storage.
+                Your API key stays inside your browser’s localStorage and talks directly to Google’s Gemini API.
+                Without a key, QuickSEO automatically falls back to its built-in browser engine.
               </p>
             </div>
           </div>
 
           <div className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
             <div>
-              <p className="text-sm font-bold text-slate-900">Add Free Gemini API Key</p>
+              <p className="text-sm font-bold text-slate-900">Enable Gemini AI Mode</p>
               <p className="text-xs text-slate-500">
-                Unlocks optional 1-click deeper AI rewrites inside all 4 tools
+                Writes tailored LinkedIn/WhatsApp/X posts & gives deeper SEO scores
               </p>
             </div>
             <button
@@ -90,7 +121,7 @@ export default function SettingsModal({ onClose, settings, onSave }) {
 
           <div className="space-y-2">
             <label htmlFor="gemini-key-input" className="block text-xs font-bold uppercase tracking-wider text-slate-600">
-              Google Gemini API Key (Optional)
+              Google Gemini API Key
             </label>
             <div className="relative">
               <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -101,6 +132,7 @@ export default function SettingsModal({ onClose, settings, onSave }) {
                 onChange={(e) => {
                   const val = e.target.value;
                   setApiKey(val);
+                  setTestState({ status: 'idle', message: '' });
                   if (val.trim() && !enabled) setEnabled(true);
                 }}
                 placeholder="AIzaSy..."
@@ -116,7 +148,7 @@ export default function SettingsModal({ onClose, settings, onSave }) {
               </button>
             </div>
             <p className="text-xs text-slate-500">
-              You can generate a free key at{' '}
+              Get a free key in 30 seconds at{' '}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
@@ -125,11 +157,24 @@ export default function SettingsModal({ onClose, settings, onSave }) {
               >
                 Google AI Studio
               </a>
-              . Without a key, QuickSEO automatically uses its smart built-in engine.
+              .
             </p>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+          {testState.status === 'ok' && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{testState.message}</span>
+            </div>
+          )}
+
+          {testState.status === 'error' && (
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+              {testState.message}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
               onClick={handleClear}
@@ -137,21 +182,23 @@ export default function SettingsModal({ onClose, settings, onSave }) {
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 hover:text-rose-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Remove Saved Key
+              Remove Key
             </button>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                onClick={handleTestAndSave}
+                disabled={testing || !apiKey.trim()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
               >
-                Cancel
+                {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{testing ? 'Testing...' : 'Test & Save Key'}</span>
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-colors cursor-pointer"
+                className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-colors cursor-pointer"
               >
-                Save Settings
+                Done
               </button>
             </div>
           </div>
