@@ -3,7 +3,12 @@
 const STORAGE_KEY_API = 'quickseo_gemini_api_key';
 const STORAGE_KEY_ENABLED = 'quickseo_gemini_enabled';
 
-const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash'];
+const GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.8-flash-lite',
+];
 let cachedWorkingModel = null;
 
 export function loadGeminiSettings() {
@@ -43,6 +48,29 @@ function isAuthError(status, msg = '') {
   return /API key not valid|API_KEY_INVALID|permission|unauthenticated|forbidden/i.test(msg);
 }
 
+function formatFriendlyGeminiError(err) {
+  const msg = err?.message || '';
+  if (/limit:\s*0/i.test(msg) || /exceeded your current quota/i.test(msg)) {
+    if (/limit:\s*0/i.test(msg)) {
+      return 'Your key is valid, but Google set Free Tier quota to 0 on your project/region. Enable billing or a Free Tier project in Google AI Studio.';
+    }
+    const retryMatch = msg.match(/retry in\s+([0-9hms.]+)/i);
+    return retryMatch
+      ? `Google Free Tier rate limit reached (retry in ${retryMatch[1]}).`
+      : 'Google Free Tier quota limit reached right now.';
+  }
+  return msg || 'Could not reach Gemini API';
+}
+
+function extractModelVersionScore(name = '') {
+  const m = name.match(/^gemini-(\d+(?:\.\d+)?)-flash(-lite)?$/i);
+  if (m) {
+    return parseFloat(m[1]) * 10 + (m[2] ? 0 : 1);
+  }
+  const anyVer = name.match(/(\d+(?:\.\d+)?)/);
+  return anyVer ? parseFloat(anyVer[1]) : 0;
+}
+
 async function discoverAvailableModels(apiKey) {
   try {
     const res = await fetch(
@@ -56,15 +84,19 @@ async function discoverAvailableModels(apiKey) {
           Array.isArray(m.supportedGenerationMethods) &&
           m.supportedGenerationMethods.includes('generateContent') &&
           /gemini/i.test(m.name) &&
-          !/embedding|imagen|veo|tts|audio|live|robotics/i.test(m.name)
+          !/embedding|imagen|veo|tts|audio|live|robotics|omni|computer|deep-research|exp/i.test(
+            m.name
+          )
       )
       .map((m) => m.name.replace(/^models\//, ''));
 
-    // Prefer flash models, newest version first
+    // Prioritize standard numbered flash & flash-lite models by version descending
     models.sort((a, b) => {
-      const aFlash = /flash/i.test(a) && !/lite/i.test(a) ? 1 : 0;
-      const bFlash = /flash/i.test(b) && !/lite/i.test(b) ? 1 : 0;
+      const aFlash = /flash/i.test(a) ? 1 : 0;
+      const bFlash = /flash/i.test(b) ? 1 : 0;
       if (aFlash !== bFlash) return bFlash - aFlash;
+      const scoreDiff = extractModelVersionScore(b) - extractModelVersionScore(a);
+      if (scoreDiff !== 0) return scoreDiff;
       return b.localeCompare(a);
     });
     return models;
@@ -125,9 +157,9 @@ async function callGemini(apiKey, prompt, expectJson = false) {
     }
   }
 
-  // Fallback: auto-discover currently active Gemini models for this API key
+  // Fallback: auto-discover currently active standard Gemini models for this API key
   const discovered = await discoverAvailableModels(apiKey);
-  const extraCandidates = discovered.filter((m) => !initialCandidates.includes(m)).slice(0, 3);
+  const extraCandidates = discovered.filter((m) => !initialCandidates.includes(m)).slice(0, 6);
 
   for (const model of extraCandidates) {
     try {
@@ -140,7 +172,7 @@ async function callGemini(apiKey, prompt, expectJson = false) {
     }
   }
 
-  throw lastError || new Error('Could not reach Gemini API');
+  throw new Error(formatFriendlyGeminiError(lastError));
 }
 
 export async function testGeminiApiKey(apiKey) {
