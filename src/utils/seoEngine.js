@@ -1593,7 +1593,7 @@ const DOMAIN_PROFILES = [
     keywords: /\b(bakery|bread|sourdough|cake|cakes|pastry|pastries|coffee|cafe|restaurant|food|recipe|kitchen|pickle|homemade|pizza|burger|catering|snack|sweet|meal|organic)\b/i,
     noun: 'kitchen',
     audience: 'food lovers and local families',
-    painPoint: 'settling for mass-produced options instead of real quality',
+    painPoint: 'mass-produced options instead of real quality',
     actionVerb: 'taste',
     hashtags: ['#LocalFood', '#SmallBusiness', '#FreshDaily'],
     waInvite: 'Tag or forward this to anyone nearby who loves good food!',
