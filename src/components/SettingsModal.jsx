@@ -28,12 +28,12 @@ export default function SettingsModal({ onClose, settings, onSave }) {
     setTesting(true);
     setTestState({ status: 'idle', message: '' });
     try {
-      await testGeminiApiKey(trimmed);
+      const modelUsed = await testGeminiApiKey(trimmed);
       setEnabled(true);
       onSave({ apiKey: trimmed, enabled: true });
       setTestState({
         status: 'ok',
-        message: 'Connected! Gemini AI is now active for posts, SEO scores, and coaching.',
+        message: `Connected (${modelUsed})! Gemini AI is now active for posts, SEO scores, and coaching.`,
       });
     } catch (err) {
       setTestState({
