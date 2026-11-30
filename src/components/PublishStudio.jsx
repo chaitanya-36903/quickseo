@@ -79,6 +79,8 @@ export default function PublishStudio({ geminiSettings }) {
   const [showDesktopPreview, setShowDesktopPreview] = useState(false);
   const [postStyle, setPostStyle] = useState('viral'); // 'viral' | 'tips' | 'story'
   const [variation, setVariation] = useState(0);
+  const [editedPosts, setEditedPosts] = useState({ linkedIn: '', whatsApp: '', xThread: null });
+  const [editingPlatform, setEditingPlatform] = useState(null); // 'linkedin' | 'whatsapp' | 'x' | null
 
   // Rule-based package computed from current inputs
   const basePackage = useMemo(() => {
@@ -267,14 +269,14 @@ export default function PublishStudio({ geminiSettings }) {
   }, [headingsMarkdown]);
 
   const linkedInPost =
-    geminiOverride?.linkedInPost || basePackage?.distributionPack?.linkedInPost || '';
+    editedPosts.linkedIn || geminiOverride?.linkedInPost || basePackage?.distributionPack?.linkedInPost || '';
   const linkedInFirstComment =
     geminiOverride?.linkedInFirstComment || basePackage?.distributionPack?.linkedInFirstComment || '';
   const whatsAppForward =
-    geminiOverride?.whatsAppForward || basePackage?.distributionPack?.whatsAppForward || '';
-  const xThread = geminiOverride?.xThread?.length
-    ? geminiOverride.xThread
-    : basePackage?.distributionPack?.xThread || [];
+    editedPosts.whatsApp || geminiOverride?.whatsAppForward || basePackage?.distributionPack?.whatsAppForward || '';
+  const xThread =
+    editedPosts.xThread ||
+    (geminiOverride?.xThread?.length ? geminiOverride.xThread : basePackage?.distributionPack?.xThread || []);
 
   // Split LinkedIn post into the 2-line hook (above "...see more") and rest
   const linkedInIdx = linkedInPost.indexOf('\n\n');
@@ -818,6 +820,8 @@ export default function PublishStudio({ geminiSettings }) {
                             type="button"
                             onClick={() => {
                               setPostStyle(style.id);
+                              setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
+                              setEditingPlatform(null);
                               if (geminiOverride) setGeminiOverride(null);
                             }}
                             className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
@@ -836,6 +840,8 @@ export default function PublishStudio({ geminiSettings }) {
                       type="button"
                       onClick={() => {
                         setVariation((v) => v + 1);
+                        setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
+                        setEditingPlatform(null);
                         if (geminiOverride) setGeminiOverride(null);
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-colors cursor-pointer"
@@ -847,31 +853,53 @@ export default function PublishStudio({ geminiSettings }) {
 
                   {/* LinkedIn Post + First Comment */}
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-[#0A66C2] text-white flex items-center justify-center text-xs font-extrabold tracking-tight">
-                        in
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-lg bg-[#0A66C2] text-white flex items-center justify-center text-xs font-extrabold tracking-tight">
+                          in
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">LinkedIn Post</h3>
+                          <p className="text-xs text-slate-500">
+                            2-line hook before “...see more” fold • Link moved to first comment
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">LinkedIn Post</h3>
-                        <p className="text-xs text-slate-500">
-                          2-line hook before “...see more” fold • Link moved to first comment
-                        </p>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingPlatform((cur) => (cur === 'linkedin' ? null : 'linkedin'))
+                        }
+                        className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                      >
+                        {editingPlatform === 'linkedin' ? 'Done' : 'Edit'}
+                      </button>
                     </div>
 
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                      <div className="font-semibold text-slate-900">{linkedInParts.hook}</div>
-                      {linkedInParts.rest && (
-                        <>
-                          <div className="my-2.5 flex items-center gap-2 text-[11px] font-semibold text-slate-400">
-                            <span className="flex-1 border-t border-dashed border-slate-300" />
-                            <span>...see more fold</span>
-                            <span className="flex-1 border-t border-dashed border-slate-300" />
-                          </div>
-                          <div>{linkedInParts.rest}</div>
-                        </>
-                      )}
-                    </div>
+                    {editingPlatform === 'linkedin' ? (
+                      <textarea
+                        rows={9}
+                        value={linkedInPost}
+                        onChange={(e) =>
+                          setEditedPosts((p) => ({ ...p, linkedIn: e.target.value }))
+                        }
+                        className="w-full px-3.5 py-3 text-sm rounded-xl border border-indigo-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
+                      />
+                    ) : (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                        <div className="font-semibold text-slate-900">{linkedInParts.hook}</div>
+                        {linkedInParts.rest && (
+                          <>
+                            <div className="my-2.5 flex items-center gap-2 text-[11px] font-semibold text-slate-400">
+                              <span className="flex-1 border-t border-dashed border-slate-300" />
+                              <span>...see more fold</span>
+                              <span className="flex-1 border-t border-dashed border-slate-300" />
+                            </div>
+                            <div>{linkedInParts.rest}</div>
+                          </>
+                        )}
+                      </div>
+                    )}
 
                     <div className="flex justify-end">
                       <CopyButton text={linkedInPost} label="Copy Text" size="sm" />
@@ -896,21 +924,43 @@ export default function PublishStudio({ geminiSettings }) {
 
                   {/* WhatsApp Forward */}
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                        <MessageCircle className="w-4 h-4" />
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                          <MessageCircle className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">WhatsApp Forward</h3>
+                          <p className="text-xs text-slate-500">
+                            Formatted with *bold* text for groups & status updates
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">WhatsApp Forward</h3>
-                        <p className="text-xs text-slate-500">
-                          Formatted with *bold* text for groups & status updates
-                        </p>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingPlatform((cur) => (cur === 'whatsapp' ? null : 'whatsapp'))
+                        }
+                        className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                      >
+                        {editingPlatform === 'whatsapp' ? 'Done' : 'Edit'}
+                      </button>
                     </div>
 
-                    <div className="rounded-xl border border-emerald-200/80 bg-[#e7ffdb]/70 p-4 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                      {whatsAppForward}
-                    </div>
+                    {editingPlatform === 'whatsapp' ? (
+                      <textarea
+                        rows={8}
+                        value={whatsAppForward}
+                        onChange={(e) =>
+                          setEditedPosts((p) => ({ ...p, whatsApp: e.target.value }))
+                        }
+                        className="w-full px-3.5 py-3 text-sm rounded-xl border border-emerald-300 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 leading-relaxed"
+                      />
+                    ) : (
+                      <div className="rounded-xl border border-emerald-200/80 bg-[#e7ffdb]/70 p-4 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                        {whatsAppForward}
+                      </div>
+                    )}
 
                     <div className="flex justify-end">
                       <CopyButton text={whatsAppForward} label="Copy Text" size="sm" />
@@ -919,16 +969,25 @@ export default function PublishStudio({ geminiSettings }) {
 
                   {/* X (Twitter) Mini-Thread */}
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-extrabold">
-                        𝕏
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-extrabold">
+                          𝕏
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">X (Twitter) Mini-Thread</h3>
+                          <p className="text-xs text-slate-500">
+                            {xThread.length} punchy posts • Zero AI clichés
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">X (Twitter) Mini-Thread</h3>
-                        <p className="text-xs text-slate-500">
-                          {xThread.length} punchy posts • Zero AI clichés
-                        </p>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingPlatform((cur) => (cur === 'x' ? null : 'x'))}
+                        className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                      >
+                        {editingPlatform === 'x' ? 'Done' : 'Edit'}
+                      </button>
                     </div>
 
                     <div className="space-y-2.5">
@@ -937,11 +996,30 @@ export default function PublishStudio({ geminiSettings }) {
                           key={idx}
                           className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2"
                         >
-                          <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                            {tweet}
-                          </p>
+                          {editingPlatform === 'x' ? (
+                            <textarea
+                              rows={3}
+                              value={tweet}
+                              onChange={(e) => {
+                                const next = [...xThread];
+                                next[idx] = e.target.value;
+                                setEditedPosts((p) => ({ ...p, xThread: next }));
+                              }}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
+                            />
+                          ) : (
+                            <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                              {tweet}
+                            </p>
+                          )}
                           <div className="flex items-center justify-between pt-1 border-t border-slate-200/60">
-                            <span className="text-[11px] text-slate-400">{tweet.length}/280 chars</span>
+                            <span
+                              className={`text-[11px] ${
+                                tweet.length > 280 ? 'text-rose-600 font-bold' : 'text-slate-400'
+                              }`}
+                            >
+                              {tweet.length}/280 chars
+                            </span>
                             <CopyButton
                               text={tweet}
                               label="Copy Text"

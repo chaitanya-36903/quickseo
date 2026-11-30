@@ -1730,6 +1730,16 @@ function extractCustomPoints(cleanBody = '') {
   return [...new Set(items)].map((item) => capitalizeFirst(item));
 }
 
+function cleanSentenceEnd(str = '') {
+  return str.replace(/[.!?]+$/, '').trim();
+}
+
+function shortenForMobileBullet(str = '', maxChars = 88) {
+  const clean = cleanSentenceEnd(str);
+  if (clean.length <= maxChars) return clean;
+  return truncateToChars(clean, maxChars).text.replace(/\.\.\.$/, '');
+}
+
 export function generateDistributionPack({
   title = '',
   meta = '',
@@ -1755,143 +1765,166 @@ export function generateDistributionPack({
   const traitPoints = extractTraitPoints(allContextText, topic, brand);
   const domainPoints = domain.points(topic, brand);
 
-  // Merge unique, non-repetitive points prioritizing user's actual sentences/phrases -> user word traits -> domain points
-  const takeaways = [];
+  // Build up to 4 unique high-signal points prioritizing user's words
+  const allPoints = [];
   for (const candidate of [...customPoints, ...traitPoints, ...domainPoints]) {
-    const norm = candidate.toLowerCase();
-    const alreadyExists = takeaways.some(
+    const cleanCand = cleanSentenceEnd(candidate);
+    if (!cleanCand) continue;
+    const norm = cleanCand.toLowerCase();
+    const alreadyExists = allPoints.some(
       (existing) => existing.toLowerCase() === norm || existing.toLowerCase().includes(norm)
     );
     if (!alreadyExists) {
-      takeaways.push(candidate);
+      allPoints.push(cleanCand);
     }
-    if (takeaways.length >= 3) break;
+    if (allPoints.length >= 4) break;
   }
 
+  const hasRichDraft = sentences.length >= 2 && wordCount >= 18;
   const shortPitch =
-    wordCount > 0 && wordCount <= 10
-      ? cleanBody.replace(/[.!?]+$/, '').trim()
-      : '';
+    wordCount > 0 && wordCount <= 10 ? cleanSentenceEnd(cleanBody) : '';
 
   const v = variation % 3;
 
-  // 1. LinkedIn Post (Dynamic Hook + Context + Value Bullets + Engagement CTA + First Comment Link)
+  // Separate opener context from bullets so LinkedIn never duplicates sentence #1
+  const leadContext = hasRichDraft ? capitalizeFirst(cleanSentenceEnd(sentences[0])) + '.' : '';
+  const bulletPool = hasRichDraft
+    ? allPoints.filter((p) => p.toLowerCase() !== cleanSentenceEnd(sentences[0]).toLowerCase())
+    : allPoints;
+  const liBullets = (bulletPool.length >= 2 ? bulletPool : allPoints).slice(0, 3);
+
+  // -------------------------------------------------------------------------
+  // 1. LinkedIn Post (Scroll-stopping 2-line hook + airy rhythm + contrast/list + comment link)
+  // -------------------------------------------------------------------------
   let hookLine1 = '';
   let hookLine2 = '';
-  let contextLine = '';
+  let bodyIntro = '';
+  let sectionLabel = '';
+  let formattedBullets = '';
   let closingQuestion = '';
 
   if (postStyle === 'tips') {
     const tipHooks = [
       [
-        `If you care about getting real results with ${topic}, keep it simple.`,
-        `Here are 3 things that matter way more than overthinking it 👇`,
+        `If you want real results with ${topic}, skip the noise.`,
+        `Here are 3 things that actually move the needle 👇`,
       ],
       [
-        `Most ${domain.audience} spend way too much time dealing with ${domain.painPoint}.`,
-        `Here’s the 3-point filter I use to pick a better ${topic} option 👇`,
+        `Most ${domain.audience} waste hours dealing with ${domain.painPoint}.`,
+        `Use this 3-part checklist before you pick your next ${domain.noun} 👇`,
       ],
       [
-        `Want to level up your ${topic} results without wasting time?`,
-        `Save this quick 3-step breakdown from ${brand} 👇`,
+        `Want better ${topic} outcomes without overcomplicating your week?`,
+        `Bookmark these 3 practical takeaways from ${brand} 👇`,
       ],
     ];
     [hookLine1, hookLine2] = tipHooks[v];
-    contextLine =
-      sentences.length >= 2 && wordCount >= 18
-        ? capitalizeFirst(sentences[0])
-        : `Whether you’re comparing options or starting fresh, ${brand} keeps ${topic} clear and practical${shortPitch ? `—especially if you want ${lowercaseFirst(shortPitch)}` : ''}.`;
-    closingQuestion = `Which of these 3 points matters most to you right now?`;
+    bodyIntro =
+      leadContext ||
+      `You don’t need 10 tabs open to get ${topic} right—you just need one reliable standard${shortPitch ? ` (${lowercaseFirst(shortPitch)})` : ''}.`;
+    sectionLabel = `What to focus on:`;
+    formattedBullets = liBullets.map((b, i) => `${i + 1}. ${b}`).join('\n');
+    closingQuestion = `Which of those ${liBullets.length} makes the biggest difference for you right now?`;
   } else if (postStyle === 'story') {
     const storyHooks = [
       [
-        `I used to waste hours sorting through ${domain.painPoint} just to get ${topic} right.`,
-        `Here’s what changed once I started using ${brand} 👇`,
+        `I used to spend way too long dealing with ${domain.painPoint}.`,
+        `Here’s what clicked once I looked closely at ${brand} 👇`,
       ],
       [
-        `Finding something for ${topic} that actually delivers shouldn’t feel like guesswork.`,
-        `That’s why ${brand} caught my attention—here’s why 👇`,
+        `Getting ${topic} right shouldn’t feel like trial and error.`,
+        `Here’s the honest lesson that changed how I approach it 👇`,
       ],
       [
         `Real talk for ${domain.audience}:`,
-        `Good ${topic} support saves more than time—it removes the daily stress 👇`,
+        `The right ${domain.noun} for ${topic} saves more than time—it removes the friction 👇`,
       ],
     ];
     [hookLine1, hookLine2] = storyHooks[v];
-    contextLine =
-      sentences.length >= 2 && wordCount >= 18
-        ? capitalizeFirst(sentences[0])
-        : `When you need reliable ${topic} help, finding one solid place like ${brand} changes your whole momentum.`;
-    closingQuestion = `What’s one ${domain.noun} for ${topic} you wish you had found earlier?`;
+    bodyIntro =
+      leadContext ||
+      `When you’re juggling deadlines, ${domain.painPoint} slows everything down. Finding a dependable option like ${brand} changes your pace immediately.`;
+    sectionLabel = `What stood out right away:`;
+    formattedBullets = liBullets.map((b) => `→ ${b}`).join('\n');
+    closingQuestion = `What’s one ${domain.noun} for ${topic} you wish you had found sooner?`;
   } else {
-    // 'viral'
+    // 'viral' — high-contrast hook + crisp shift + scannable bullets
     const viralHooks = [
       [
-        `Finding a ${domain.noun} for ${topic} you can actually trust shouldn’t take hours of guessing.`,
-        `Here’s why ${brand} stands out for ${domain.audience} 👇`,
+        `Most ${domain.audience} settle for average ${topic} for one simple reason:`,
+        `They get stuck dealing with ${domain.painPoint} 👇`,
       ],
       [
-        `Half the frustration with ${topic} comes down to ${domain.painPoint}.`,
-        `Here’s a cleaner way to approach it 👇`,
+        `Finding a ${domain.noun} for ${topic} you can actually trust shouldn’t be hard.`,
+        `Here’s why ${brand} is worth paying attention to 👇`,
       ],
       [
         `Stop settling for generic ${topic} options.`,
-        `Here’s what actually makes ${brand} worth trying 👇`,
+        `Here’s what separates ${brand} from the rest 👇`,
       ],
     ];
     [hookLine1, hookLine2] = viralHooks[v];
-    contextLine =
-      sentences.length >= 2 && wordCount >= 18
-        ? capitalizeFirst(sentences[0])
-        : `For ${domain.audience}, real quality beats hype every single time. That’s where ${brand} shines for ${topic}.`;
-    closingQuestion = `What’s your favorite ${domain.noun} for ${topic} right now? Drop it below 👇`;
+    bodyIntro =
+      leadContext ||
+      `❌ Average ${topic}: inconsistent, hard to trust.\n✅ ${brand}: built for ${domain.audience} who care about quality.`;
+    sectionLabel = `Why people choose it:`;
+    formattedBullets = liBullets.map((b) => `→ ${b}`).join('\n');
+    closingQuestion = `What’s your go-to ${domain.noun} for ${topic} right now? Drop it in the comments 👇`;
   }
 
   const hookBlock = `${hookLine1}\n${hookLine2}`;
-  const bulletsBlock = takeaways
-    .slice(0, 3)
-    .map((t) => `→ ${t}`)
-    .join('\n');
-
   const tagSlug = topic.replace(/[^a-zA-Z0-9\s]/g, '').trim().split(/\s+/).slice(0, 2).join('');
   const primaryTag = tagSlug ? `#${capitalizeFirst(tagSlug)}` : domain.hashtags[0];
   const hashtags = [...new Set([primaryTag, ...domain.hashtags])].slice(0, 3).join(' ');
 
-  const linkedInPost = `${hookBlock}\n\n${contextLine}\n\nWhat stands out:\n${bulletsBlock}\n\n${closingQuestion}\n\n(I put the direct link to ${brand} in the first comment so your feed stays clean 👇)`;
+  const linkedInPost = `${hookBlock}\n\n${bodyIntro}\n\n${sectionLabel}\n${formattedBullets}\n\n${closingQuestion}\n\n(Direct link to ${brand} is in the first comment so the feed stays clean 👇)`;
   const linkedInFirstComment = `Here’s the link to ${brand}: ${cleanUrl}\n\n${hashtags}`;
 
-  // 2. WhatsApp Forward (Warm, group & status friendly)
+  // -------------------------------------------------------------------------
+  // 2. WhatsApp Forward (Warm, human, ultra-scannable for groups & Status)
+  // -------------------------------------------------------------------------
   const waHeaders = [
     `📌 *${topicTitle} — Worth Saving (${brand})*`,
-    `✨ *Helpful ${topicTitle} Find: ${brand}*`,
-    `💡 *Quick ${topicTitle} Recommendation (${brand})*`,
+    `👋 *Quick ${topicTitle} Recommendation: ${brand}*`,
+    `✨ *Helpful Find for ${topicTitle} (${brand})*`,
   ];
   const waHeader = waHeaders[v];
-  const waIntro =
-    sentences.length >= 2 && wordCount >= 18
-      ? sentences.slice(0, 2).join(' ')
-      : `If anyone here is looking for a solid option for *${topic}*, *${brand}* is genuinely worth checking out.`;
-  const waBullets = takeaways
-    .slice(0, 3)
-    .map((t) => `✅ ${t}`)
-    .join('\n');
-  const whatsAppForward = `${waHeader}\n\n${waIntro}\n\n${waBullets}\n\n🔗 Visit here: ${cleanUrl}\n_${domain.waInvite}_`;
+  const waPitchSuffix = shortPitch && customPoints.length < 2 ? ` (${lowercaseFirst(shortPitch)})` : '';
+  const waIntro = hasRichDraft
+    ? sentences.slice(0, 2).join(' ')
+    : `Sharing this in case anyone here is looking for a solid option for *${topic}* — *${brand}*${waPitchSuffix} is genuinely worth checking out:`;
 
-  // 3. X (Twitter) Mini-Thread (4 punchy tweets, zero AI clichés)
+  const waBullets = allPoints
+    .slice(0, 3)
+    .map((p) => `✅ ${shortenForMobileBullet(p, 88)}`)
+    .join('\n');
+
+  const whatsAppForward = `${waHeader}\n\n${waIntro}\n\n${waBullets}\n\n🔗 Check it out: ${cleanUrl}\n_${domain.waInvite}_`;
+
+  // -------------------------------------------------------------------------
+  // 3. X (Twitter) Mini-Thread (Punchy micro-hooks, distinct insights, <= 275 chars each)
+  // -------------------------------------------------------------------------
   const xOpeners = [
-    `1/4 Half the stress with ${topic} comes from ${domain.painPoint}.\n\nHere’s why ${brand} makes it simpler 🧵👇`,
-    `1/4 Most ${domain.audience} don’t need more noise around ${topic}—they need clarity.\n\nA quick breakdown 🧵👇`,
-    `1/4 If you’re looking into ${topic} right now, skip the trial and error.\n\nHere’s what actually helps 🧵👇`,
+    `1/4 Half the stress around ${topic} comes from ${domain.painPoint}.\n\nHere’s why ${brand} makes it way simpler 🧵👇`,
+    `1/4 Most ${domain.audience} don’t need more ${topic} noise.\n\nThey need one ${domain.noun} that actually delivers. A quick breakdown 🧵👇`,
+    `1/4 If you’re exploring ${topic} right now, skip the guesswork.\n\nHere’s what actually works with ${brand} 🧵👇`,
   ];
 
+  const xPoint1 = allPoints[0] || `Keep ${topic} clear and focused on real results`;
+  const xPoint2 = allPoints[1] || domainPoints[1] || `Stay consistent without wasting hours`;
+  const xPoint3 = allPoints[2] || domainPoints[2] || `Focus on fundamentals that stick`;
+
   const tweet1 = truncateToChars(xOpeners[v], 275).text;
-  const tweet2 = truncateToChars(`2/4 First:\n\n${takeaways[0]}.`, 275).text;
+  const tweet2 = truncateToChars(
+    `2/4 Clarity beats clutter.\n\n${xPoint1}.`,
+    275
+  ).text;
   const tweet3 = truncateToChars(
-    `3/4 Even better:\n\n${takeaways[1] || takeaways[0]}.`,
+    `3/4 What keeps ${domain.audience} coming back:\n\n• ${shortenForMobileBullet(xPoint2, 110)}\n• ${shortenForMobileBullet(xPoint3, 110)}`,
     275
   ).text;
   const tweet4 = truncateToChars(
-    `4/4 Check out ${brand} here if you want to ${domain.actionVerb} ${topic} without the guesswork:\n\n👉 ${cleanUrl}\n\nBookmark or repost 1/4 if this helped.`,
+    `4/4 Ready to ${domain.actionVerb} ${topic} without the guesswork?\n\nTake a look at ${brand} 👉 ${cleanUrl}\n\nBookmark or repost 1/4 if this saved you time.`,
     275
   ).text;
 
