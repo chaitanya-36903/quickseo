@@ -72,12 +72,29 @@ function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
     doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
     '';
 
-  if (ogTitle.trim() || ogDesc.trim()) {
-    const fetchedTitle = (ogTitle || slugTitle || fallbackBrand).trim();
+  const h1 = doc.querySelector('h1')?.textContent?.replace(/\s+/g, ' ').trim() || '';
+  const h2s = Array.from(doc.querySelectorAll('h2'))
+    .slice(0, 3)
+    .map((el) => el.textContent?.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const firstPara =
+    Array.from(doc.querySelectorAll('p'))
+      .map((p) => p.textContent?.replace(/\s+/g, ' ').trim() || '')
+      .find((t) => t.length >= 45 && t.length <= 400) || '';
+
+  const contextParts = [
+    h1 ? `H1: ${h1}` : '',
+    h2s.length ? `Sections: ${h2s.join(' | ')}` : '',
+    firstPara && firstPara !== ogDesc.trim() ? `Excerpt: ${firstPara}` : '',
+  ].filter(Boolean);
+
+  if (ogTitle.trim() || ogDesc.trim() || contextParts.length) {
+    const fetchedTitle = (ogTitle || h1 || slugTitle || fallbackBrand).trim();
     return {
       url: normalized,
       title: fetchedTitle,
-      description: ogDesc.trim(),
+      description: (ogDesc || firstPara).trim(),
+      pageContext: contextParts.join('\n'),
       keyword: extractKeywordSuggestion(fetchedTitle, normalized),
       source: 'live',
     };

@@ -1938,6 +1938,49 @@ export function generateDistributionPack({
   };
 }
 
+function inferTopicFromInputs(title = '', rawDraft = '', url = '') {
+  const cleanTitle = title.split(/[|\-—:]/)[0]?.trim() || '';
+  if (cleanTitle && !/\.[a-z]{2,}$/i.test(cleanTitle)) {
+    const words = cleanTitle
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2);
+    if (words.length >= 1) return words.slice(0, 3).join(' ').toLowerCase();
+  }
+  if (url.trim()) {
+    try {
+      const normalized = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
+      const u = new URL(normalized);
+      const slug = u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).pop();
+      if (slug) {
+        return slug.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').trim().toLowerCase();
+      }
+      return u.hostname.replace(/^www\./, '').split('.')[0].toLowerCase();
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const draftWords = rawDraft
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+  return draftWords.slice(0, 3).join(' ').toLowerCase();
+}
+
+function buildDirectAnswer({ title = '', rawDraft = '', keyword = '', url = '' }) {
+  const sentences = splitIntoSentences(rawDraft);
+  if (sentences.length >= 2) {
+    return sentences.slice(0, 2).join(' ');
+  }
+  const brand = extractBrandLabel(url, title);
+  const topic = keyword.trim() || title.split(/[|\-—:]/)[0]?.trim() || brand;
+  if (sentences.length === 1 && sentences[0].split(/\s+/).length >= 8) {
+    return `${capitalizeFirst(sentences[0].replace(/[.!?]+$/, ''))}. Explore ${brand} for clear details on ${topic}.`;
+  }
+  const detail = rawDraft.trim() ? ` focused on ${lowercaseFirst(rawDraft.trim().replace(/[.!?]+$/, ''))}` : '';
+  return `${brand} offers ${topic}${detail}. Visit the page to review core offerings and get started quickly.`;
+}
+
 export function optimizePublishPackage({
   title = '',
   rawDraft = '',
@@ -1950,48 +1993,65 @@ export function optimizePublishPackage({
   const fluff = analyzeAiFluff(rawDraft);
   const deRobotizedDraft = fluff.cleanedText || rawDraft;
 
-  // Build initial meta from existingMeta or first 2 sentences of clean draft
   const draftSentences = splitIntoSentences(deRobotizedDraft);
+  const inferredTitle =
+    title.trim() ||
+    (draftSentences[0] ? truncateToChars(draftSentences[0], 56).text.replace(/\.\.\.$/, '') : '') ||
+    extractBrandLabel(url, '');
+  const effectiveKeyword = keyword.trim() || inferTopicFromInputs(inferredTitle, deRobotizedDraft, url);
+
   const seedMeta = existingMeta.trim() || draftSentences.slice(0, 2).join(' ');
 
   const fixedSnippet = autoFixTitleMeta({
-    title: title.trim() || draftSentences[0] || '',
+    title: inferredTitle,
     meta: seedMeta,
-    keyword,
+    keyword: effectiveKeyword,
   });
 
-  const formatted = formatMessyDraft(deRobotizedDraft, keyword);
+  const directAnswer = buildDirectAnswer({
+    title: inferredTitle,
+    rawDraft: deRobotizedDraft,
+    keyword: effectiveKeyword,
+    url,
+  });
+
+  const formatted = formatMessyDraft(deRobotizedDraft, effectiveKeyword);
   const faqs = generateFaqsFromDraft({
     title: fixedSnippet.title,
     rawDraft: deRobotizedDraft,
-    keyword,
+    keyword: effectiveKeyword,
   });
 
-  const distributionPack = generateDistributionPack({
-    title: title.trim() || fixedSnippet.title,
+  const baseDistArgs = {
+    title: inferredTitle || fixedSnippet.title,
     meta: fixedSnippet.meta,
     rawDraft: deRobotizedDraft,
-    keyword,
+    keyword: effectiveKeyword,
     url,
-    postStyle,
     variation,
-  });
+  };
+
+  const distributionAngles = {
+    viral: generateDistributionPack({ ...baseDistArgs, postStyle: 'viral' }),
+    tips: generateDistributionPack({ ...baseDistArgs, postStyle: 'tips' }),
+    story: generateDistributionPack({ ...baseDistArgs, postStyle: 'story' }),
+  };
+
+  const distributionPack = distributionAngles[postStyle] || distributionAngles.viral;
 
   const snippetEval = analyzeTitleMeta({
     title: fixedSnippet.title,
     meta: fixedSnippet.meta,
-    keyword,
+    keyword: effectiveKeyword,
     url,
   });
 
-  // Combined 0-100 Score across Title/Meta + Structure + Human Tone
   const combinedScore = Math.round(
     snippetEval.score * 0.45 +
       (formatted.score || 60) * 0.3 +
       (fluff.humanScore || 85) * 0.25
   );
 
-  // Build 4 concise plain-English AI Coach bullets
   const coachBullets = [
     ...snippetEval.checks.slice(0, 2),
     fluff.matches.length > 0
@@ -2013,17 +2073,21 @@ export function optimizePublishPackage({
       id: 'dist-ready',
       passed: true,
       status: 'pass',
-      label: 'Structured H1–H3, FAQs & Social Hooks generated',
-      why: 'Putting your LinkedIn link in the first comment avoids reach penalties, and bold WhatsApp bullets boost tap-throughs.',
+      label: 'Structured H1–H3, Direct Answer & Social Hooks generated',
+      why: 'Adding a clear 2-sentence answer summary helps both search engines and visitors understand your offer immediately.',
     },
   ];
 
   return {
     seoTitle: fixedSnippet.title,
     metaDescription: fixedSnippet.meta,
+    directAnswer,
+    inferredTitle,
+    inferredKeyword: effectiveKeyword,
     snippetEval,
     formatted,
     faqs,
+    distributionAngles,
     distributionPack,
     fluff,
     combinedScore: Math.min(100, Math.max(0, combinedScore)),

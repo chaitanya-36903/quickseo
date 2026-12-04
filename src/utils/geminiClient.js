@@ -90,7 +90,6 @@ async function discoverAvailableModels(apiKey) {
       )
       .map((m) => m.name.replace(/^models\//, ''));
 
-    // Prioritize standard numbered flash & flash-lite models by version descending
     models.sort((a, b) => {
       const aFlash = /flash/i.test(a) ? 1 : 0;
       const bFlash = /flash/i.test(b) ? 1 : 0;
@@ -105,22 +104,55 @@ async function discoverAvailableModels(apiKey) {
   }
 }
 
-async function tryGenerateWithModel(apiKey, model, prompt, expectJson) {
+async function tryGenerateWithModel(apiKey, model, { systemInstruction, prompt, responseSchema, expectJson }) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
     apiKey.trim()
   )}`;
 
-  const res = await fetch(endpoint, {
+  const payload = {
+    ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.3,
+      ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+      ...(expectJson && responseSchema ? { responseSchema } : {}),
+    },
+  };
+
+  let res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.65,
-        ...(expectJson ? { responseMimeType: 'application/json' } : {}),
-      },
-    }),
+    body: JSON.stringify(payload),
   });
+
+  // If a model rejects responseSchema specifically, retry once with responseMimeType only
+  if (!res.ok && res.status === 400 && responseSchema) {
+    const errText = await res.text().catch(() => '');
+    if (/schema|responseSchema/i.test(errText)) {
+      const fallbackPayload = {
+        ...payload,
+        generationConfig: {
+          temperature: 0.3,
+          responseMimeType: 'application/json',
+        },
+      };
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fallbackPayload),
+      });
+    } else {
+      let parsedMsg = `Gemini API returned ${res.status}`;
+      try {
+        parsedMsg = JSON.parse(errText)?.error?.message || parsedMsg;
+      } catch {
+        // ignore parse failure
+      }
+      const err = new Error(parsedMsg);
+      err.isAuth = isAuthError(res.status, parsedMsg);
+      throw err;
+    }
+  }
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
@@ -139,7 +171,7 @@ async function tryGenerateWithModel(apiKey, model, prompt, expectJson) {
   return expectJson ? JSON.parse(stripJsonFences(text)) : text.trim();
 }
 
-async function callGemini(apiKey, prompt, expectJson = false) {
+async function callGemini(apiKey, options) {
   const initialCandidates = cachedWorkingModel
     ? [cachedWorkingModel, ...GEMINI_MODELS.filter((m) => m !== cachedWorkingModel)]
     : GEMINI_MODELS;
@@ -148,7 +180,7 @@ async function callGemini(apiKey, prompt, expectJson = false) {
 
   for (const model of initialCandidates) {
     try {
-      const out = await tryGenerateWithModel(apiKey, model, prompt, expectJson);
+      const out = await tryGenerateWithModel(apiKey, model, options);
       cachedWorkingModel = model;
       return out;
     } catch (err) {
@@ -157,13 +189,12 @@ async function callGemini(apiKey, prompt, expectJson = false) {
     }
   }
 
-  // Fallback: auto-discover currently active standard Gemini models for this API key
   const discovered = await discoverAvailableModels(apiKey);
   const extraCandidates = discovered.filter((m) => !initialCandidates.includes(m)).slice(0, 6);
 
   for (const model of extraCandidates) {
     try {
-      const out = await tryGenerateWithModel(apiKey, model, prompt, expectJson);
+      const out = await tryGenerateWithModel(apiKey, model, options);
       cachedWorkingModel = model;
       return out;
     } catch (err) {
@@ -178,56 +209,130 @@ async function callGemini(apiKey, prompt, expectJson = false) {
 export async function testGeminiApiKey(apiKey) {
   const cleanKey = (apiKey || '').trim();
   if (!cleanKey) throw new Error('Please paste a Google Gemini API key first.');
-  await callGemini(cleanKey, 'Reply with the single word: OK', false);
+  await callGemini(cleanKey, {
+    prompt: 'Reply with the single word: OK',
+    expectJson: false,
+  });
   return cachedWorkingModel || 'gemini-3.8-flash';
 }
 
-const STYLE_INSTRUCTIONS = {
-  viral:
-    'Angle: VIRAL HOOK. Open with a sharp, relatable truth or pattern-interrupt that makes readers stop scrolling. Use tight contrast and crisp white space.',
-  tips:
-    'Angle: ACTIONABLE TIPS. Open with a clear promise of practical value, then give numbered/bulleted steps anyone can apply today.',
-  story:
-    'Angle: CREATOR STORY. Open with a candid first-person realization or customer pain point, then share what actually solved it.',
+const ANGLE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    linkedInPost: { type: 'STRING' },
+    linkedInFirstComment: { type: 'STRING' },
+    whatsAppForward: { type: 'STRING' },
+    xThread: {
+      type: 'ARRAY',
+      items: { type: 'STRING' },
+    },
+  },
+  required: ['linkedInPost', 'linkedInFirstComment', 'whatsAppForward', 'xThread'],
 };
+
+const OPTIMIZE_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    seoTitle: { type: 'STRING' },
+    metaDescription: { type: 'STRING' },
+    directAnswer: { type: 'STRING' },
+    headingsMarkdown: { type: 'STRING' },
+    faqs: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          q: { type: 'STRING' },
+          a: { type: 'STRING' },
+        },
+        required: ['q', 'a'],
+      },
+    },
+    distributionAngles: {
+      type: 'OBJECT',
+      properties: {
+        viral: ANGLE_SCHEMA,
+        tips: ANGLE_SCHEMA,
+        story: ANGLE_SCHEMA,
+      },
+      required: ['viral', 'tips', 'story'],
+    },
+    seoScore: { type: 'INTEGER' },
+    humanScore: { type: 'INTEGER' },
+    aiCoachFeedback: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          label: { type: 'STRING' },
+          why: { type: 'STRING' },
+          status: { type: 'STRING' },
+        },
+        required: ['label', 'why', 'status'],
+      },
+    },
+  },
+  required: [
+    'seoTitle',
+    'metaDescription',
+    'directAnswer',
+    'headingsMarkdown',
+    'faqs',
+    'distributionAngles',
+    'seoScore',
+    'humanScore',
+    'aiCoachFeedback',
+  ],
+};
+
+const GROUNDED_SYSTEM_INSTRUCTION = `You are a practical SEO editor and social copywriter for small businesses and creators.
+
+STRICT ANTI-HALLUCINATION RULES (MANDATORY):
+1. ONLY use facts, business names, products, services, locations, and details that are EXPLICITLY present in the user's input or fetched URL metadata.
+2. NEVER invent statistics, percentages, customer counts, delivery times, prices, discounts, bank offers, app filters, ratings, menu items, opening hours, or fake backstories.
+3. If the user gives only a short phrase (e.g., a shop name + city, or a 1-line tagline), keep the copy honest, clean, and appropriately general rather than fabricating unverified details.
+4. NEVER use robotic AI clichés ("delve", "tapestry", "game-changer", "testament", "unlock the power", "in today's fast-paced world", "digital landscape", "elevate", "unleash", "seamlessly", "cutting-edge", "revolutionize", "moreover", "furthermore").
+5. NEVER include industry jargon acronyms like "AEO", "GEO", "AIO", or "SXO" anywhere in your output.
+6. Write clear, direct, structured copy designed to perform well in both standard search results and direct-answer search summaries.`;
 
 export async function optimizeAllWithGemini(
   apiKey,
-  { title, rawDraft, keyword, url, postStyle = 'viral', variation = 0 }
+  { title, rawDraft, keyword, url, pageContext = '' }
 ) {
   const cleanUrl = url || 'https://yoursite.com';
-  const styleGuide = STYLE_INSTRUCTIONS[postStyle] || STYLE_INSTRUCTIONS.viral;
 
-  const prompt = `You are an elite, practical SEO strategist and viral social media copywriter for small businesses and content creators.
-Analyze EVERY word of the user's input below and write truly original, high-converting, human-sounding copy—NOT generic templates.
+  const prompt = `Generate the complete optimization package in ONE response based STRICTLY on the source facts below.
 
-USER INPUT:
+SOURCE INPUT:
 - Page URL: ${cleanUrl}
-- Page Title: ${title || 'None provided'}
-- Target Keyword: ${keyword || 'None provided'}
-- Raw Draft / Pitch / Notes: ${rawDraft || 'None provided'}
-- ${styleGuide}
-- Creative Variation Seed: #${variation + 1} (if > 1, use a fresh hook and fresh framing while staying faithful to the topic)
+- Page Title (optional): ${title || 'Not provided — derive cleanly from URL/draft'}
+- Target Keyword (optional): ${keyword || 'Not provided — infer main topic from URL/draft'}
+- Raw Draft / Notes: ${rawDraft || 'Not provided'}
+${pageContext ? `- Fetched Page Context:\n${pageContext}` : ''}
 
-STRICT QUALITY RULES:
-1. ZERO robotic AI clichés: NEVER use "delve", "tapestry", "game-changer", "testament", "unlock the power", "in today's fast-paced world", "digital landscape", "elevate", "unleash", "seamlessly", "cutting-edge", "revolutionize", "moreover", "furthermore".
-2. Every post must reflect the user's specific topic, brand/URL, and pitch words naturally.
-3. "seoTitle": 50 to 58 characters (never over 58 chars), target keyword near the front, compelling & human.
-4. "metaDescription": 140 to 154 characters (never over 154 chars), includes keyword naturally + clear benefit/CTA.
-5. "headingsMarkdown": Clean Markdown (# H1, ## H2, ### H3 + short 2-3 sentence paragraphs) expanding cleanly on their draft.
-6. "faqs": 3 to 4 realistic customer FAQs [{"q": "...", "a": "..."}] specific to this page/offer.
-7. "linkedInPost":
-   - First 2 lines MUST be a scroll-stopping hook before LinkedIn's "...see more" fold (under 140 chars total for the 2 lines).
-   - Follow with short 1-sentence lines, generous spacing, 3 concrete takeaways specific to their topic, and a genuine closing question.
-   - End with a short note saying the link is in the first comment (DO NOT put ${cleanUrl} inside linkedInPost).
-8. "linkedInFirstComment": Friendly 1-line note + ${cleanUrl} + 3 relevant hashtags.
-9. "whatsAppForward": Short, warm, natural WhatsApp message using *bold* sparingly, 2-3 crisp checkmark bullets, ${cleanUrl}, and a natural share prompt. Must read like a helpful human in a WhatsApp group, not an ad bot.
-10. "xThread": Array of exactly 4 punchy tweets ("1/4 ...", "2/4 ...", "3/4 ...", "4/4 ..."), each strictly <= 265 characters. Put ${cleanUrl} only in tweet 4/4.
-11. "seoScore": Integer 0-100 rating how strong the user's ORIGINAL input + topic fit is (honest, realistic).
-12. "humanScore": Integer 0-100 rating how natural and fluff-free the original draft was (100 = very natural, lower if robotic).
-13. "aiCoachFeedback": Array of 3 to 4 objects [{"label": "Short title", "why": "1-2 sentence plain-English explanation of why our SEO/copy fix boosts clicks or rankings for THEIR specific topic", "status": "pass" or "warn"}].
+OUTPUT REQUIREMENTS:
+1. "seoTitle": 50–58 characters, target topic/keyword near the front, clear & clickable, no cut-off.
+2. "metaDescription": 140–154 characters, grounded benefit summary from source input, no cut-off.
+3. "directAnswer": 2–3 crisp, factual sentences directly answering what this page/business offers and who it helps (structured clearly for search summaries, using zero invented claims).
+4. "headingsMarkdown": Clean Markdown (# H1, ## H2, ### H3 + short 2–3 sentence paragraphs) grounded strictly in the provided text.
+5. "faqs": 3–4 realistic customer FAQs [{"q": "...", "a": "..."}] grounded strictly in the input (never invent prices, hours, or guarantees not stated).
+6. "distributionAngles": Generate ALL THREE angles upfront so switching angles is instant:
+   - "viral": Scroll-stopping contrast/insight hook (first 2 lines <= 135 chars before LinkedIn's fold), grounded points, question, no URL in LinkedIn body.
+   - "tips": Actionable checklist/practical takeaways angle grounded in the input.
+   - "story": Candid, relatable founder/creator perspective grounded ONLY in what the user actually shared (no invented anecdotes or fake dialogue).
+   Each angle MUST include:
+   - "linkedInPost": Hook + airy short lines + closing question + note that link is in first comment (DO NOT place ${cleanUrl} inside linkedInPost).
+   - "linkedInFirstComment": Short natural line + ${cleanUrl} + 3 relevant hashtags.
+   - "whatsAppForward": Short, warm *bold*-formatted WhatsApp message with concise checkmark points + ${cleanUrl}.
+   - "xThread": Exactly 4 punchy tweets ("1/4 ...", "2/4 ...", "3/4 ...", "4/4 ..."), each <= 265 chars, ${cleanUrl} only in "4/4".
+7. "seoScore": Integer 0–100 honestly rating the user's ORIGINAL input completeness and search readiness.
+8. "humanScore": Integer 0–100 rating how natural and cliché-free the user's original draft is.
+9. "aiCoachFeedback": 3–4 items [{"label": "...", "why": "plain-English reason why this helps clicks/ranking without jargon", "status": "pass" or "warn"}].`;
 
-Return ONLY valid JSON matching those exact keys.`;
-
-  return callGemini(apiKey, prompt, true);
+  return callGemini(apiKey, {
+    systemInstruction: GROUNDED_SYSTEM_INSTRUCTION,
+    prompt,
+    responseSchema: OPTIMIZE_RESPONSE_SCHEMA,
+    expectJson: true,
+  });
 }

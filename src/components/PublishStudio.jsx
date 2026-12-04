@@ -3,13 +3,15 @@ import {
   AlertCircle,
   AlignLeft,
   CheckCircle2,
-  Code2,
+  ChevronDown,
+  ChevronRight,
   Globe,
   GraduationCap,
   HelpCircle,
   Link2,
   Loader2,
   MessageCircle,
+  MessageSquareQuote,
   RotateCcw,
   Share2,
   Smartphone,
@@ -29,14 +31,6 @@ import { optimizeAllWithGemini } from '../utils/geminiClient';
 import { fetchUrlMetadata, isValidHttpUrl, normalizeUrl } from '../utils/urlFetcher';
 import CopyButton from './CopyButton';
 import SeoScoreGauge from './SeoScoreGauge';
-
-const QUICK_EXAMPLE = {
-  url: 'https://crustandcrumb.com/sourdough-bakery-austin',
-  title: 'Welcome to Crust & Crumb — Best Artisan Sourdough Bakery & Custom Birthday Cakes in Downtown Austin Texas',
-  keyword: 'Sourdough Bakery Austin',
-  rawDraft:
-    "In today's fast-paced world, finding real crusty sourdough bread baked fresh every morning is a true game-changer for families. At Crust & Crumb in downtown Austin, we bake small-batch sourdough loaves, flaky butter croissants, and custom birthday cakes using organic stone-ground flour. Stop by before 9 AM for warm loaves straight from the oven, or pre-order custom celebration cakes online in under two minutes.",
-};
 
 function getDomain(url) {
   try {
@@ -58,33 +52,39 @@ function getBreadcrumb(url) {
 }
 
 export default function PublishStudio({ geminiSettings, onOpenSettings }) {
-  // 10-second input state (starts clean & empty!)
+  // Primary 2 inputs
   const [url, setUrl] = useState('');
-  const [title, setTitle] = useState('');
-  const [keyword, setKeyword] = useState('');
   const [rawDraft, setRawDraft] = useState('');
 
-  // Live URL fetching state
+  // Collapsed "Optional details" inputs
+  const [showOptional, setShowOptional] = useState(false);
+  const [title, setTitle] = useState('');
+  const [keyword, setKeyword] = useState('');
+
+  // Grounded context captured from URL fetch (kept in state for single-call Gemini grounding)
+  const [fetchedPageContext, setFetchedPageContext] = useState('');
   const [urlStatus, setUrlStatus] = useState({ state: 'idle', message: '' });
   const lastFetchedUrlRef = useRef('');
 
-  // Result & Tabs state
+  // Complete upfront optimization state (all tabs + all 3 angles stored at once)
   const [activeTab, setActiveTab] = useState('seo'); // 'seo' | 'share' | 'coach'
   const [hasGenerated, setHasGenerated] = useState(false);
-  const [editedSeoTitle, setEditedSeoTitle] = useState('');
-  const [editedMeta, setEditedMeta] = useState('');
-  const [geminiOverride, setGeminiOverride] = useState(null);
+  const [geminiResult, setGeminiResult] = useState(null);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [aiNote, setAiNote] = useState('');
-  const [showDesktopPreview, setShowDesktopPreview] = useState(false);
+
+  // Instant UI controls & edits (zero API calls on switch!)
   const [postStyle, setPostStyle] = useState('viral'); // 'viral' | 'tips' | 'story'
-  const [variation, setVariation] = useState(0);
-  const [editedPosts, setEditedPosts] = useState({ linkedIn: '', whatsApp: '', xThread: null });
-  const [editingPlatform, setEditingPlatform] = useState(null); // 'linkedin' | 'whatsapp' | 'x' | null
+  const [showDesktopPreview, setShowDesktopPreview] = useState(false);
+  const [editedSeoTitle, setEditedSeoTitle] = useState('');
+  const [editedMeta, setEditedMeta] = useState('');
+  const [editedDirectAnswer, setEditedDirectAnswer] = useState('');
+  const [editedPosts, setEditedPosts] = useState({});
+  const [editingPlatform, setEditingPlatform] = useState(null);
 
   const hasGeminiKey = Boolean(geminiSettings.enabled && geminiSettings.apiKey);
 
-  // Rule-based package computed from current inputs
+  // Instant browser-side fallback package (also computes all 3 angles upfront)
   const basePackage = useMemo(() => {
     if (!title.trim() && !rawDraft.trim() && !url.trim()) return null;
     return optimizePublishPackage({
@@ -93,33 +93,35 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       keyword,
       url,
       postStyle,
-      variation,
     });
-  }, [title, rawDraft, keyword, url, postStyle, variation]);
+  }, [title, rawDraft, keyword, url, postStyle]);
 
-  // Merge optional Gemini result + user tweaks to SEO Title/Meta
-  const activeSeoTitle = editedSeoTitle || geminiOverride?.seoTitle || basePackage?.seoTitle || '';
-  const activeMeta = editedMeta || geminiOverride?.metaDescription || basePackage?.metaDescription || '';
+  // Active values (Gemini result takes priority when present, else browser engine)
+  const activeSeoTitle = editedSeoTitle || geminiResult?.seoTitle || basePackage?.seoTitle || '';
+  const activeMeta = editedMeta || geminiResult?.metaDescription || basePackage?.metaDescription || '';
+  const activeDirectAnswer =
+    editedDirectAnswer || geminiResult?.directAnswer || basePackage?.directAnswer || '';
+  const effectiveKeyword = keyword.trim() || basePackage?.inferredKeyword || '';
 
   const liveSnippetEval = useMemo(
     () =>
       analyzeTitleMeta({
         title: activeSeoTitle,
         meta: activeMeta,
-        keyword,
+        keyword: effectiveKeyword,
         url,
       }),
-    [activeSeoTitle, activeMeta, keyword, url]
+    [activeSeoTitle, activeMeta, effectiveKeyword, url]
   );
 
-  // Clean preview truncations (Google Mobile, WhatsApp, optional Desktop)
+  // Previews
   const mobileTitle = truncateToPixels(
     activeSeoTitle || title.trim() || 'Your Page Title',
     MOBILE_TITLE_MAX_PX,
     '18px Arial, sans-serif'
   );
   const mobileMeta = truncateToChars(
-    activeMeta || rawDraft.trim() || 'Your clean 140–155 character summary appears here.',
+    activeMeta || rawDraft.trim() || 'Your concise search description appears here.',
     156
   );
   const desktopTitle = truncateToPixels(
@@ -128,7 +130,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     '20px Arial, sans-serif'
   );
   const desktopMeta = truncateToPixels(
-    activeMeta || rawDraft.trim() || 'Your clean 140–155 character summary appears here.',
+    activeMeta || rawDraft.trim() || 'Your concise search description appears here.',
     DESKTOP_META_MAX_PX,
     '14px Arial, sans-serif'
   );
@@ -145,7 +147,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     if (!forceReplace && lastFetchedUrlRef.current === clean) return null;
     lastFetchedUrlRef.current = clean;
 
-    setUrlStatus({ state: 'loading', message: 'Reading link preview...' });
+    setUrlStatus({ state: 'loading', message: 'Reading page...' });
     try {
       const meta = await fetchUrlMetadata(clean);
       setUrl(meta.url);
@@ -158,27 +160,22 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       if (meta.keyword) {
         setKeyword((prev) => (forceReplace || !prev.trim() ? meta.keyword : prev));
       }
-
-      setEditedSeoTitle('');
-      setEditedMeta('');
-      setGeminiOverride(null);
-      setHasGenerated(true);
-
+      setFetchedPageContext(meta.pageContext || '');
       setUrlStatus({
         state: 'done',
         message:
           meta.source === 'live'
-            ? 'Loaded live page title & description'
-            : 'Extracted title from URL slug (site blocked live fetch)',
+            ? 'Loaded page details'
+            : 'Ready from URL structure',
       });
       return meta;
     } catch {
-      setUrlStatus({ state: 'error', message: 'Could not read URL — paste your title below' });
+      setUrlStatus({ state: 'error', message: 'Could not read URL — add notes below' });
       return null;
     }
   };
 
-  // Auto-fetch when user types/pastes a valid URL (debounced)
+  // Auto-fetch on URL entry (debounced)
   useEffect(() => {
     if (!url.trim() || !isValidHttpUrl(url)) {
       return;
@@ -189,52 +186,24 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     return () => clearTimeout(timer);
   }, [url]);
 
-  const runGeminiOptimize = async ({
-    nextStyle = postStyle,
-    nextVariation = variation,
-    t = title,
-    d = rawDraft,
-    kw = keyword,
-    u = url,
-  } = {}) => {
-    if (!hasGeminiKey) return;
-    setIsOptimizing(true);
-    setAiNote('');
-    try {
-      const res = await optimizeAllWithGemini(geminiSettings.apiKey, {
-        title: t,
-        rawDraft: d,
-        keyword: kw,
-        url: u,
-        postStyle: nextStyle,
-        variation: nextVariation,
-      });
-      setGeminiOverride(res);
-      setAiNote('✨ Written & scored by Google Gemini AI');
-    } catch (err) {
-      setGeminiOverride(null);
-      setAiNote(`Gemini error (${err.message}) — showing instant browser engine.`);
-    } finally {
-      setIsOptimizing(false);
-    }
-  };
-
-  const handleOptimize = async (e) => {
+  // ONE single API call generates ALL tabs & ALL 3 writer angles upfront
+  const runOptimizeAll = async (e) => {
     e?.preventDefault();
-    if (!title.trim() && !rawDraft.trim() && !url.trim()) return;
+    if (!url.trim() && !rawDraft.trim() && !title.trim()) return;
 
     setEditedSeoTitle('');
     setEditedMeta('');
-    setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
+    setEditedDirectAnswer('');
+    setEditedPosts({});
     setEditingPlatform(null);
     setAiNote('');
 
+    let nextUrl = url;
     let nextTitle = title;
     let nextDraft = rawDraft;
     let nextKw = keyword;
-    let nextUrl = url;
+    let nextContext = fetchedPageContext;
 
-    // If URL hasn't been fetched yet, fetch first if valid
     if (url.trim() && isValidHttpUrl(url) && lastFetchedUrlRef.current !== normalizeUrl(url)) {
       const fetched = await runUrlFetch(url);
       if (fetched) {
@@ -242,57 +211,56 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
         if (!nextTitle.trim() && fetched.title) nextTitle = fetched.title;
         if (!nextDraft.trim() && fetched.description) nextDraft = fetched.description;
         if (!nextKw.trim() && fetched.keyword) nextKw = fetched.keyword;
+        nextContext = fetched.pageContext || nextContext;
       }
     }
 
     if (hasGeminiKey) {
-      await runGeminiOptimize({
-        nextStyle: postStyle,
-        nextVariation: variation,
-        t: nextTitle,
-        d: nextDraft,
-        kw: nextKw,
-        u: nextUrl,
-      });
+      setIsOptimizing(true);
+      try {
+        const res = await optimizeAllWithGemini(geminiSettings.apiKey, {
+          url: nextUrl,
+          title: nextTitle,
+          keyword: nextKw,
+          rawDraft: nextDraft,
+          pageContext: nextContext,
+        });
+        setGeminiResult(res);
+      } catch (err) {
+        setGeminiResult(null);
+        setAiNote(`Gemini unavailable (${err.message}) — showing instant browser results.`);
+      } finally {
+        setIsOptimizing(false);
+      }
     } else {
-      setGeminiOverride(null);
+      setGeminiResult(null);
     }
 
-    setHasGenerated(true);
-  };
-
-  const handleLoadExample = () => {
-    lastFetchedUrlRef.current = QUICK_EXAMPLE.url;
-    setUrl(QUICK_EXAMPLE.url);
-    setTitle(QUICK_EXAMPLE.title);
-    setKeyword(QUICK_EXAMPLE.keyword);
-    setRawDraft(QUICK_EXAMPLE.rawDraft);
-    setEditedSeoTitle('');
-    setEditedMeta('');
-    setGeminiOverride(null);
-    setAiNote('');
-    setUrlStatus({ state: 'done', message: 'Example loaded' });
     setHasGenerated(true);
   };
 
   const handleClear = () => {
     lastFetchedUrlRef.current = '';
     setUrl('');
+    setRawDraft('');
     setTitle('');
     setKeyword('');
-    setRawDraft('');
+    setFetchedPageContext('');
+    setUrlStatus({ state: 'idle', message: '' });
+    setGeminiResult(null);
+    setHasGenerated(false);
+    setAiNote('');
     setEditedSeoTitle('');
     setEditedMeta('');
-    setGeminiOverride(null);
-    setAiNote('');
-    setUrlStatus({ state: 'idle', message: '' });
-    setHasGenerated(false);
+    setEditedDirectAnswer('');
+    setEditedPosts({});
+    setEditingPlatform(null);
   };
 
-  // Active outputs across the 3 tabs
-  const faqs = geminiOverride?.faqs?.length ? geminiOverride.faqs : basePackage?.faqs || [];
+  // Active tab data (100% instant read from cached state)
+  const faqs = geminiResult?.faqs?.length ? geminiResult.faqs : basePackage?.faqs || [];
   const headingsMarkdown =
-    geminiOverride?.headingsMarkdown || basePackage?.formatted?.markdown || '';
+    geminiResult?.headingsMarkdown || basePackage?.formatted?.markdown || '';
   const headingsBlocks = useMemo(() => {
     if (!headingsMarkdown) return [];
     return headingsMarkdown
@@ -307,17 +275,19 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       });
   }, [headingsMarkdown]);
 
-  const linkedInPost =
-    editedPosts.linkedIn || geminiOverride?.linkedInPost || basePackage?.distributionPack?.linkedInPost || '';
-  const linkedInFirstComment =
-    geminiOverride?.linkedInFirstComment || basePackage?.distributionPack?.linkedInFirstComment || '';
-  const whatsAppForward =
-    editedPosts.whatsApp || geminiOverride?.whatsAppForward || basePackage?.distributionPack?.whatsAppForward || '';
-  const xThread =
-    editedPosts.xThread ||
-    (geminiOverride?.xThread?.length ? geminiOverride.xThread : basePackage?.distributionPack?.xThread || []);
+  // Active angle from pre-generated cache (instant switch, zero waiting!)
+  const activeAnglePack =
+    geminiResult?.distributionAngles?.[postStyle] ||
+    basePackage?.distributionAngles?.[postStyle] ||
+    basePackage?.distributionPack ||
+    {};
 
-  // Split LinkedIn post into the 2-line hook (above "...see more") and rest
+  const angleEdits = editedPosts[postStyle] || {};
+  const linkedInPost = angleEdits.linkedIn ?? activeAnglePack.linkedInPost ?? '';
+  const linkedInFirstComment = activeAnglePack.linkedInFirstComment || '';
+  const whatsAppForward = angleEdits.whatsApp ?? activeAnglePack.whatsAppForward ?? '';
+  const xThread = angleEdits.xThread ?? activeAnglePack.xThread ?? [];
+
   const linkedInIdx = linkedInPost.indexOf('\n\n');
   const linkedInParts = !linkedInPost
     ? { hook: '', rest: '' }
@@ -329,16 +299,16 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
         };
 
   const activeHumanScore =
-    typeof geminiOverride?.humanScore === 'number'
-      ? Math.max(0, Math.min(100, Math.round(geminiOverride.humanScore)))
+    typeof geminiResult?.humanScore === 'number'
+      ? Math.max(0, Math.min(100, Math.round(geminiResult.humanScore)))
       : basePackage?.fluff?.humanScore || 85;
 
   const combinedScore = useMemo(() => {
     if (!basePackage) return 0;
-    if (typeof geminiOverride?.seoScore === 'number') {
+    if (typeof geminiResult?.seoScore === 'number') {
       return Math.min(
         100,
-        Math.max(0, Math.round(geminiOverride.seoScore * 0.6 + liveSnippetEval.score * 0.4))
+        Math.max(0, Math.round(geminiResult.seoScore * 0.6 + liveSnippetEval.score * 0.4))
       );
     }
     const baseStructure = basePackage.formatted?.score || 60;
@@ -346,63 +316,45 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       100,
       Math.round(liveSnippetEval.score * 0.45 + baseStructure * 0.3 + activeHumanScore * 0.25)
     );
-  }, [basePackage, geminiOverride, liveSnippetEval.score, activeHumanScore]);
+  }, [basePackage, geminiResult, liveSnippetEval.score, activeHumanScore]);
 
   const htmlMetaTags = `<title>${activeSeoTitle}</title>\n<meta name="description" content="${activeMeta.replace(/"/g, '&quot;')}" />`;
   const faqsText = faqs.map((f, i) => `Q${i + 1}: ${f.q}\nA: ${f.a}`).join('\n\n');
   const domain = getDomain(url);
   const breadcrumb = getBreadcrumb(url);
-  const hasAnyInput = Boolean(url.trim() || title.trim() || rawDraft.trim());
+  const hasAnyInput = Boolean(url.trim() || rawDraft.trim() || title.trim());
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
-      {/* Compact, Calm Top Intro */}
       <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-            Optimize & Share in 10 Seconds
+            Optimize & Share in One Click
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Fix cut-off Google & WhatsApp previews, structure your post, and get ready-to-share LinkedIn, WhatsApp & X copy.
+            Paste a link or draft to get clean search snippets, direct answers, and ready-to-post social copy.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        {hasAnyInput && (
           <button
             type="button"
-            onClick={handleLoadExample}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-colors cursor-pointer"
+            onClick={handleClear}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer self-start sm:self-auto"
           >
-            Try 10-sec example
+            <RotateCcw className="w-3.5 h-3.5" />
+            Clear
           </button>
-          {hasAnyInput && (
-            <button
-              type="button"
-              onClick={handleClear}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Clear
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Simple 2-Column Workspace: Left = Input, Right = 3 Tabs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN: 10-Second Input Box */}
+        {/* LEFT COLUMN: Ultra-Simple 2-Input Panel */}
         <form
-          onSubmit={handleOptimize}
+          onSubmit={runOptimizeAll}
           className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-4 lg:sticky lg:top-20"
         >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-700">
-              1. Paste Your Content
-            </h2>
-            <span className="text-xs text-slate-400">Takes ~10 sec</span>
-          </div>
-
-          {/* URL Field with Live Auto-Fetch */}
+          {/* 1. Page URL */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label htmlFor="input-url" className="text-xs font-bold text-slate-700">
@@ -439,6 +391,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                     setUrl(next);
                     if (!next.trim()) {
                       lastFetchedUrlRef.current = '';
+                      setFetchedPageContext('');
                       setUrlStatus({ state: 'idle', message: '' });
                     }
                   }}
@@ -448,7 +401,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                       setTimeout(() => runUrlFetch(pasted, true), 60);
                     }
                   }}
-                  placeholder="https://yoursite.com/your-article"
+                  placeholder="https://yoursite.com/page"
                   className="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
@@ -456,54 +409,18 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                 type="button"
                 onClick={() => runUrlFetch(url, true)}
                 disabled={!isValidHttpUrl(url) || urlStatus.state === 'loading'}
-                className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed shrink-0"
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed shrink-0"
               >
                 Fetch
               </button>
             </div>
           </div>
 
-          {/* Page Title */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label htmlFor="input-title" className="text-xs font-bold text-slate-700">
-                Page Title
-              </label>
-              <span className="text-[11px] text-slate-400">{title.trim().length} chars</span>
-            </div>
-            <input
-              id="input-title"
-              type="text"
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-                setEditedSeoTitle('');
-              }}
-              placeholder="e.g., Fresh Sourdough Bakery & Custom Cakes in Austin"
-              className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-          </div>
-
-          {/* Target Keyword */}
-          <div>
-            <label htmlFor="input-keyword" className="block text-xs font-bold text-slate-700 mb-1.5">
-              Target Keyword <span className="font-normal text-slate-400">(what customers search)</span>
-            </label>
-            <input
-              id="input-keyword"
-              type="text"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="e.g., sourdough bakery austin"
-              className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-          </div>
-
-          {/* Raw Draft or 3-Line Pitch */}
+          {/* 2. Raw Draft (Optional) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label htmlFor="input-draft" className="text-xs font-bold text-slate-700">
-                Raw Draft or 3-Line Pitch
+                Raw Draft <span className="font-normal text-slate-400">(optional notes or copy)</span>
               </label>
               <span className="text-[11px] text-slate-400">
                 {rawDraft.trim() ? rawDraft.trim().split(/\s+/).length : 0} words
@@ -511,19 +428,62 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
             </div>
             <textarea
               id="input-draft"
-              rows={5}
+              rows={6}
               value={rawDraft}
-              onChange={(e) => {
-                setRawDraft(e.target.value);
-                setEditedMeta('');
-                setGeminiOverride(null);
-              }}
-              placeholder="Paste your blog post, product pitch, or a few rough sentences..."
+              onChange={(e) => setRawDraft(e.target.value)}
+              placeholder="Paste your rough draft, product notes, or leave blank if using a URL..."
               className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
             />
           </div>
 
-          {/* One Clear Primary CTA */}
+          {/* Collapsed Optional Details (Title & Keyword) */}
+          <div className="border border-slate-200/80 rounded-xl bg-slate-50/50">
+            <button
+              type="button"
+              onClick={() => setShowOptional((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              <span>Optional details (Page Title & Target Keyword)</span>
+              {showOptional ? (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {showOptional && (
+              <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-slate-200/70">
+                <div>
+                  <label htmlFor="input-title" className="block text-xs font-bold text-slate-600 mb-1">
+                    Page Title
+                  </label>
+                  <input
+                    id="input-title"
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Auto-extracted from URL or draft if blank"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="input-keyword" className="block text-xs font-bold text-slate-600 mb-1">
+                    Target Keyword
+                  </label>
+                  <input
+                    id="input-keyword"
+                    type="text"
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                    placeholder="Auto-detected if left blank"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Single Primary Optimize Button */}
           <button
             type="submit"
             disabled={!hasAnyInput || isOptimizing}
@@ -537,11 +497,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
               <Wand2 className="w-4 h-4" />
             )}
             <span>
-              {isOptimizing
-                ? 'Writing with Gemini AI...'
-                : hasGeminiKey
-                  ? 'Optimize & Write with Gemini AI'
-                  : 'Optimize & Prepare to Share'}
+              {isOptimizing ? 'Generating all tabs...' : 'Optimize'}
             </span>
           </button>
 
@@ -550,10 +506,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
               {hasGeminiKey ? (
                 <span className="inline-flex items-center gap-1 font-semibold text-indigo-700">
                   <Sparkles className="w-3.5 h-3.5" />
-                  Gemini AI Active (custom posts & scoring)
+                  Gemini AI connected
                 </span>
               ) : (
-                'Want AI-written posts & deeper scoring?'
+                'Using instant browser mode'
               )}
             </span>
             <button
@@ -566,117 +522,113 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
           </div>
 
           {aiNote && (
-            <p className="text-[11px] text-center text-indigo-700 font-medium">{aiNote}</p>
+            <p className="text-[11px] text-center text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+              {aiNote}
+            </p>
           )}
         </form>
 
-        {/* RIGHT COLUMN: The 3 Exact Output Tabs */}
+        {/* RIGHT COLUMN: Minimal, Copy-First 3-Tab Outputs */}
         <div className="lg:col-span-7 space-y-4">
-          {/* Tab Bar */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 p-1.5 shadow-xs grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('seo')}
-              className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                activeTab === 'seo'
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <Smartphone className="w-4 h-4 shrink-0 hidden sm:inline" />
-              <span>SEO & Share Fixer</span>
-            </button>
+          {/* Tab Bar + Explicit Regenerate Button */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex-1 bg-white rounded-2xl border border-slate-200/90 p-1.5 shadow-xs grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('seo')}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  activeTab === 'seo'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Smartphone className="w-4 h-4 shrink-0 hidden sm:inline" />
+                <span>SEO & Share</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('share')}
-              className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                activeTab === 'share'
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <Share2 className="w-4 h-4 shrink-0 hidden sm:inline" />
-              <span>Distribution Pack</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('share')}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  activeTab === 'share'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Share2 className="w-4 h-4 shrink-0 hidden sm:inline" />
+                <span>Social Posts</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('coach')}
-              className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                activeTab === 'coach'
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <GraduationCap className="w-4 h-4 shrink-0 hidden sm:inline" />
-              <span>Score & Coach</span>
-              {hasGenerated && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[11px] font-extrabold ${
-                    activeTab === 'coach'
-                      ? 'bg-white/20 text-white'
-                      : combinedScore >= 80
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {combinedScore}
-                </span>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('coach')}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  activeTab === 'coach'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <GraduationCap className="w-4 h-4 shrink-0 hidden sm:inline" />
+                <span>Score & Coach</span>
+                {hasGenerated && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[11px] font-extrabold ${
+                      activeTab === 'coach'
+                        ? 'bg-white/20 text-white'
+                        : combinedScore >= 80
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {combinedScore}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {hasGenerated && (
+              <button
+                type="button"
+                onClick={runOptimizeAll}
+                disabled={isOptimizing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-3 rounded-2xl text-xs font-bold text-indigo-700 bg-white border border-slate-200/90 hover:bg-indigo-50 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isOptimizing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" />
+                )}
+                <span>Regenerate</span>
+              </button>
+            )}
           </div>
 
-          {/* Calm Empty State before first input/optimization */}
-          {!hasGenerated && !hasAnyInput ? (
-            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-8 sm:p-10 text-center space-y-5">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
-                <Sparkles className="w-6 h-6" />
+          {/* Empty State */}
+          {!hasGenerated ? (
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-8 sm:p-10 text-center space-y-3">
+              <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+                <Sparkles className="w-5 h-5" />
               </div>
-              <div className="max-w-md mx-auto space-y-2">
-                <h2 className="text-lg font-bold text-slate-900">Ready when you are</h2>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Paste any URL or rough draft on the left, then click{' '}
-                  <strong className="text-slate-800">Optimize & Prepare to Share</strong>. You’ll instantly get:
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left max-w-xl mx-auto pt-2">
-                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                  <p className="text-xs font-bold text-indigo-700">1. SEO & Share Fixer</p>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Cut-off-free Title & Meta + Google Mobile & WhatsApp previews + H1–H3 & FAQs.
-                  </p>
-                </div>
-                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                  <p className="text-xs font-bold text-indigo-700">2. Distribution Pack</p>
-                  <p className="text-xs text-slate-600 mt-1">
-                    LinkedIn hook + comment link, bold WhatsApp forward, and X mini-thread.
-                  </p>
-                </div>
-                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                  <p className="text-xs font-bold text-indigo-700">3. Score & AI Coach</p>
-                  <p className="text-xs text-slate-600 mt-1">
-                    0–100 rule-based score and plain-English reasons why each fix wins clicks.
-                  </p>
-                </div>
-              </div>
+              <h2 className="text-base font-bold text-slate-900">Ready when you are</h2>
+              <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+                Paste a <strong className="text-slate-800">Page URL</strong> or{' '}
+                <strong className="text-slate-800">Raw Draft</strong> on the left and click{' '}
+                <strong className="text-slate-800">Optimize</strong> to generate every tab at once.
+              </p>
             </div>
           ) : (
             <>
               {/* TAB 1: SEO & Share Fixer */}
               {activeTab === 'seo' && (
-                <div className="space-y-5">
-                  {/* Fixed Title & Meta Card */}
+                <div className="space-y-4">
+                  {/* Title & Meta */}
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Fixed SEO Title & Meta Description
-                      </h3>
+                      <h3 className="text-sm font-bold text-slate-900">Title & Meta Description</h3>
                       <div className="flex items-center gap-2">
                         <CopyButton
                           text={`Title: ${activeSeoTitle}\nMeta: ${activeMeta}`}
-                          label="Copy Title & Meta"
+                          label="Copy"
                           size="sm"
                         />
                         <CopyButton
@@ -690,9 +642,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
                     <div>
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-semibold text-slate-600">
-                          SEO Title (Ideal: 50–60 chars)
-                        </span>
+                        <span className="text-xs font-semibold text-slate-600">SEO Title</span>
                         <span
                           className={`text-xs font-bold ${
                             liveSnippetEval.titleCutDesktop ? 'text-rose-600' : 'text-emerald-600'
@@ -712,9 +662,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
                     <div>
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-semibold text-slate-600">
-                          Meta Description (Ideal: 140–155 chars)
-                        </span>
+                        <span className="text-xs font-semibold text-slate-600">Meta Description</span>
                         <span
                           className={`text-xs font-bold ${
                             liveSnippetEval.metaCutDesktop ? 'text-rose-600' : 'text-emerald-600'
@@ -733,24 +681,39 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                     </div>
                   </div>
 
-                  {/* Live Google Mobile + WhatsApp Share Preview */}
+                  {/* Direct Answer Summary */}
+                  <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <MessageSquareQuote className="w-4 h-4 text-indigo-600" />
+                        <h3 className="text-sm font-bold text-slate-900">Direct Answer Summary</h3>
+                      </div>
+                      <CopyButton text={activeDirectAnswer} label="Copy" size="sm" />
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={activeDirectAnswer}
+                      onChange={(e) => setEditedDirectAnswer(e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm text-slate-700 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed resize-none"
+                    />
+                  </div>
+
+                  {/* Live Previews */}
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Live Google Mobile & WhatsApp Preview
-                      </h3>
+                      <h3 className="text-sm font-bold text-slate-900">Search & Share Preview</h3>
                       <button
                         type="button"
                         onClick={() => setShowDesktopPreview((v) => !v)}
                         className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
                       >
                         <Globe className="w-3.5 h-3.5" />
-                        {showDesktopPreview ? 'Hide Desktop' : 'Show Desktop too'}
+                        {showDesktopPreview ? 'Hide Desktop' : 'Desktop Preview'}
                       </button>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {/* Google Mobile Card */}
+                      {/* Google Mobile */}
                       <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
                         <div className="flex items-center justify-between mb-2">
                           <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
@@ -786,15 +749,12 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         </div>
                       </div>
 
-                      {/* WhatsApp Share Card */}
+                      {/* WhatsApp Share */}
                       <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
                         <div className="flex items-center justify-between mb-2">
                           <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
                             <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
                             WhatsApp Share
-                          </span>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-                            Share-ready
                           </span>
                         </div>
                         <div className="bg-[#e7ffdb] rounded-lg p-2.5 border border-emerald-200/70">
@@ -818,7 +778,6 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
                     {showDesktopPreview && (
                       <div className="rounded-xl border border-slate-200 p-4 bg-white">
-                        <p className="text-xs font-bold text-slate-500 mb-2">Google Desktop Preview</p>
                         <p className="text-xs text-slate-600 truncate">{breadcrumb}</p>
                         <p className="text-[19px] text-[#1a0dab] leading-snug">{desktopTitle.text}</p>
                         <p className="text-[13px] text-[#4d5156] mt-0.5">{desktopMeta.text}</p>
@@ -826,43 +785,37 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                     )}
                   </div>
 
-                  {/* Clean H1-H3 Headings + 3-4 FAQs */}
+                  {/* Headings + FAQs */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* H1-H3 Outline */}
                     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900">
                           <AlignLeft className="w-4 h-4 text-violet-600" />
                           H1–H3 Headings
                         </span>
-                        <CopyButton text={headingsMarkdown} label="Copy Markdown" variant="secondary" size="sm" />
+                        <CopyButton text={headingsMarkdown} label="Copy" size="sm" />
                       </div>
                       <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                        {headingsBlocks.length === 0 ? (
-                          <p className="text-xs text-slate-400">Add a short draft to generate H1–H3 headings.</p>
-                        ) : (
-                          headingsBlocks
-                            .filter((b) => b.type !== 'p')
-                            .map((b, i) => (
-                              <div key={i} className="flex items-start gap-2 text-xs">
-                                <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 font-bold uppercase text-[10px] shrink-0">
-                                  {b.type}
-                                </span>
-                                <span className="font-semibold text-slate-800 leading-snug">{b.text}</span>
-                              </div>
-                            ))
-                        )}
+                        {headingsBlocks
+                          .filter((b) => b.type !== 'p')
+                          .map((b, i) => (
+                            <div key={i} className="flex items-start gap-2 text-xs">
+                              <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 font-bold uppercase text-[10px] shrink-0">
+                                {b.type}
+                              </span>
+                              <span className="font-semibold text-slate-800 leading-snug">{b.text}</span>
+                            </div>
+                          ))}
                       </div>
                     </div>
 
-                    {/* 3-5 FAQs */}
                     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900">
                           <HelpCircle className="w-4 h-4 text-amber-600" />
-                          Customer FAQs ({faqs.length})
+                          FAQs ({faqs.length})
                         </span>
-                        <CopyButton text={faqsText} label="Copy FAQs" variant="secondary" size="sm" />
+                        <CopyButton text={faqsText} label="Copy" size="sm" />
                       </div>
                       <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
                         {faqs.map((faq, i) => (
@@ -877,80 +830,45 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                 </div>
               )}
 
-              {/* TAB 2: 1-Click Distribution Pack */}
+              {/* TAB 2: Social Posts (Instant Switching, Zero Extra API Calls) */}
               {activeTab === 'share' && (
                 <div className="space-y-4">
-                  {/* Post Style / Writing Angle Switcher */}
+                  {/* Instant Writer Angle Bar */}
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold text-slate-600">Writer Angle:</span>
-                      <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-                        {[
-                          { id: 'viral', label: 'Viral Hook' },
-                          { id: 'tips', label: 'Actionable Tips' },
-                          { id: 'story', label: 'Creator Story' },
-                        ].map((style) => (
-                          <button
-                            key={style.id}
-                            type="button"
-                            disabled={isOptimizing}
-                            onClick={() => {
-                              setPostStyle(style.id);
-                              setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
-                              setEditingPlatform(null);
-                              if (hasGeminiKey) {
-                                runGeminiOptimize({ nextStyle: style.id, nextVariation: variation });
-                              } else if (geminiOverride) {
-                                setGeminiOverride(null);
-                              }
-                            }}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-60 ${
-                              postStyle === style.id
-                                ? 'bg-indigo-600 text-white shadow-2xs'
-                                : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            {style.label}
-                          </button>
-                        ))}
-                      </div>
+                    <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                      {[
+                        { id: 'viral', label: 'Viral Hook' },
+                        { id: 'tips', label: 'Actionable Tips' },
+                        { id: 'story', label: 'Creator Story' },
+                      ].map((style) => (
+                        <button
+                          key={style.id}
+                          type="button"
+                          onClick={() => {
+                            setPostStyle(style.id);
+                            setEditingPlatform(null);
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            postStyle === style.id
+                              ? 'bg-indigo-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {style.label}
+                        </button>
+                      ))}
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {!hasGeminiKey && (
-                        <button
-                          type="button"
-                          onClick={onOpenSettings}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                          Use Google API Key
-                        </button>
-                      )}
+                    {!hasGeminiKey && (
                       <button
                         type="button"
-                        disabled={isOptimizing}
-                        onClick={() => {
-                          const nextVar = variation + 1;
-                          setVariation(nextVar);
-                          setEditedPosts({ linkedIn: '', whatsApp: '', xThread: null });
-                          setEditingPlatform(null);
-                          if (hasGeminiKey) {
-                            runGeminiOptimize({ nextStyle: postStyle, nextVariation: nextVar });
-                          } else if (geminiOverride) {
-                            setGeminiOverride(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-colors cursor-pointer disabled:opacity-60"
+                        onClick={onOpenSettings}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
                       >
-                        {isOptimizing ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <RotateCcw className="w-3.5 h-3.5" />
-                        )}
-                        <span>{isOptimizing ? 'Writing...' : 'Rewrite Angle'}</span>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Add Google API Key
                       </button>
-                    </div>
+                    )}
                   </div>
 
                   {/* LinkedIn Post + First Comment */}
@@ -960,30 +878,31 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         <div className="w-8 h-8 rounded-lg bg-[#0A66C2] text-white flex items-center justify-center text-xs font-extrabold tracking-tight">
                           in
                         </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900">LinkedIn Post</h3>
-                          <p className="text-xs text-slate-500">
-                            2-line hook before “...see more” fold • Link moved to first comment
-                          </p>
-                        </div>
+                        <h3 className="text-sm font-bold text-slate-900">LinkedIn Post</h3>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingPlatform((cur) => (cur === 'linkedin' ? null : 'linkedin'))
-                        }
-                        className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
-                      >
-                        {editingPlatform === 'linkedin' ? 'Done' : 'Edit'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingPlatform((cur) => (cur === 'linkedin' ? null : 'linkedin'))
+                          }
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                        >
+                          {editingPlatform === 'linkedin' ? 'Done' : 'Edit'}
+                        </button>
+                        <CopyButton text={linkedInPost} label="Copy" size="sm" />
+                      </div>
                     </div>
 
                     {editingPlatform === 'linkedin' ? (
                       <textarea
-                        rows={9}
+                        rows={8}
                         value={linkedInPost}
                         onChange={(e) =>
-                          setEditedPosts((p) => ({ ...p, linkedIn: e.target.value }))
+                          setEditedPosts((prev) => ({
+                            ...prev,
+                            [postStyle]: { ...prev[postStyle], linkedIn: e.target.value },
+                          }))
                         }
                         className="w-full px-3.5 py-3 text-sm rounded-xl border border-indigo-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
                       />
@@ -1003,20 +922,16 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                       </div>
                     )}
 
-                    <div className="flex justify-end">
-                      <CopyButton text={linkedInPost} label="Copy Text" size="sm" />
-                    </div>
-
                     <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
-                          First Comment (Paste right after posting)
+                          First Comment
                         </p>
                         <p className="text-xs text-slate-700 mt-0.5 break-all">{linkedInFirstComment}</p>
                       </div>
                       <CopyButton
                         text={linkedInFirstComment}
-                        label="Copy Text"
+                        label="Copy"
                         variant="secondary"
                         size="sm"
                         className="shrink-0"
@@ -1031,30 +946,31 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
                           <MessageCircle className="w-4 h-4" />
                         </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900">WhatsApp Forward</h3>
-                          <p className="text-xs text-slate-500">
-                            Formatted with *bold* text for groups & status updates
-                          </p>
-                        </div>
+                        <h3 className="text-sm font-bold text-slate-900">WhatsApp Forward</h3>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingPlatform((cur) => (cur === 'whatsapp' ? null : 'whatsapp'))
-                        }
-                        className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
-                      >
-                        {editingPlatform === 'whatsapp' ? 'Done' : 'Edit'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingPlatform((cur) => (cur === 'whatsapp' ? null : 'whatsapp'))
+                          }
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                        >
+                          {editingPlatform === 'whatsapp' ? 'Done' : 'Edit'}
+                        </button>
+                        <CopyButton text={whatsAppForward} label="Copy" size="sm" />
+                      </div>
                     </div>
 
                     {editingPlatform === 'whatsapp' ? (
                       <textarea
-                        rows={8}
+                        rows={7}
                         value={whatsAppForward}
                         onChange={(e) =>
-                          setEditedPosts((p) => ({ ...p, whatsApp: e.target.value }))
+                          setEditedPosts((prev) => ({
+                            ...prev,
+                            [postStyle]: { ...prev[postStyle], whatsApp: e.target.value },
+                          }))
                         }
                         className="w-full px-3.5 py-3 text-sm rounded-xl border border-emerald-300 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 leading-relaxed"
                       />
@@ -1063,10 +979,6 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         {whatsAppForward}
                       </div>
                     )}
-
-                    <div className="flex justify-end">
-                      <CopyButton text={whatsAppForward} label="Copy Text" size="sm" />
-                    </div>
                   </div>
 
                   {/* X (Twitter) Mini-Thread */}
@@ -1076,20 +988,18 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-extrabold">
                           𝕏
                         </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900">X (Twitter) Mini-Thread</h3>
-                          <p className="text-xs text-slate-500">
-                            {xThread.length} punchy posts • Zero AI clichés
-                          </p>
-                        </div>
+                        <h3 className="text-sm font-bold text-slate-900">X (Twitter) Thread</h3>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setEditingPlatform((cur) => (cur === 'x' ? null : 'x'))}
-                        className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
-                      >
-                        {editingPlatform === 'x' ? 'Done' : 'Edit'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingPlatform((cur) => (cur === 'x' ? null : 'x'))}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                        >
+                          {editingPlatform === 'x' ? 'Done' : 'Edit'}
+                        </button>
+                        <CopyButton text={xThread.join('\n\n')} label="Copy Thread" size="sm" />
+                      </div>
                     </div>
 
                     <div className="space-y-2.5">
@@ -1105,7 +1015,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                               onChange={(e) => {
                                 const next = [...xThread];
                                 next[idx] = e.target.value;
-                                setEditedPosts((p) => ({ ...p, xThread: next }));
+                                setEditedPosts((prev) => ({
+                                  ...prev,
+                                  [postStyle]: { ...prev[postStyle], xThread: next },
+                                }));
                               }}
                               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
                             />
@@ -1124,7 +1037,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                             </span>
                             <CopyButton
                               text={tweet}
-                              label="Copy Text"
+                              label="Copy"
                               variant="secondary"
                               size="sm"
                             />
@@ -1132,25 +1045,21 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         </div>
                       ))}
                     </div>
-
-                    <div className="flex justify-end pt-1">
-                      <CopyButton text={xThread.join('\n\n')} label="Copy Full Thread" size="sm" />
-                    </div>
                   </div>
                 </div>
               )}
 
-              {/* TAB 3: Rule-Based SEO Score + AI Coach */}
+              {/* TAB 3: Score & Coach */}
               {activeTab === 'coach' && basePackage && (
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
                     <SeoScoreGauge
                       score={combinedScore}
-                      title="Publish & SEO Score"
+                      title="SEO & Content Score"
                       subtitle={
-                        typeof geminiOverride?.seoScore === 'number'
-                          ? 'Gemini AI + Browser Rules'
-                          : 'Rule-Based Browser Score'
+                        typeof geminiResult?.seoScore === 'number'
+                          ? 'AI + Rule Check'
+                          : 'Rule-Based Score'
                       }
                     />
                     <div className="flex items-center gap-3">
@@ -1179,25 +1088,17 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
                           <GraduationCap className="w-4 h-4" />
                         </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900">AI SEO Coach</h3>
-                          <p className="text-xs text-slate-500">
-                            Plain-English guide to why each change improves your clicks and ranking
-                          </p>
-                        </div>
+                        <h3 className="text-sm font-bold text-slate-900">SEO Coach</h3>
                       </div>
-                      {!hasGeminiKey && (
-                        <button
-                          type="button"
-                          onClick={onOpenSettings}
-                          className="text-xs font-bold text-indigo-600 hover:underline shrink-0 cursor-pointer"
-                        >
-                          + Deeper AI Score
-                        </button>
-                      )}
+                      <CopyButton
+                        text={`QuickSEO Score: ${combinedScore}/100\nSEO Title: ${activeSeoTitle}\nMeta: ${activeMeta}`}
+                        label="Copy Summary"
+                        variant="secondary"
+                        size="sm"
+                      />
                     </div>
 
-                    <ul className="space-y-3">
+                    <ul className="space-y-2.5">
                       {liveSnippetEval.checks.map((item) => (
                         <li
                           key={item.id}
@@ -1214,8 +1115,8 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         </li>
                       ))}
 
-                      {(geminiOverride?.aiCoachFeedback?.length
-                        ? geminiOverride.aiCoachFeedback.map((item, idx) => ({
+                      {(geminiResult?.aiCoachFeedback?.length
+                        ? geminiResult.aiCoachFeedback.map((item, idx) => ({
                             id: `ai-${idx}`,
                             label: item.label,
                             why: item.why,
@@ -1236,21 +1137,6 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                         </li>
                       ))}
                     </ul>
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Code2 className="w-3.5 h-3.5" />
-                      {typeof geminiOverride?.seoScore === 'number'
-                        ? 'Scored by Google Gemini + pixel rules'
-                        : '100% transparent browser rules'}
-                    </span>
-                    <CopyButton
-                      text={`QuickSEO Score: ${combinedScore}/100\nSEO Title: ${activeSeoTitle}\nMeta: ${activeMeta}`}
-                      label="Copy Summary"
-                      variant="secondary"
-                      size="sm"
-                    />
                   </div>
                 </div>
               )}
