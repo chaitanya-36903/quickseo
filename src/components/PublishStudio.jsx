@@ -336,25 +336,19 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
           rest: linkedInPost.slice(linkedInIdx + 2),
         };
 
-  const activeHumanScore =
-    typeof geminiResult?.humanScore === 'number'
-      ? Math.max(0, Math.min(100, Math.round(geminiResult.humanScore)))
-      : basePackage?.fluff?.humanScore || 85;
-
-  const combinedScore = useMemo(() => {
-    if (!basePackage) return 0;
-    if (typeof geminiResult?.seoScore === 'number') {
-      return Math.min(
-        100,
-        Math.max(0, Math.round(geminiResult.seoScore * 0.6 + liveSnippetEval.score * 0.4))
-      );
-    }
-    const baseStructure = basePackage.formatted?.score || 60;
-    return Math.min(
-      100,
-      Math.round(liveSnippetEval.score * 0.45 + baseStructure * 0.3 + activeHumanScore * 0.25)
-    );
-  }, [basePackage, geminiResult, liveSnippetEval.score, activeHumanScore]);
+  // Fixed deterministic audit anchored to actual site/draft inputs (never fluctuates on Regenerate)
+  const websiteAudit = basePackage?.websiteAudit || null;
+  const activeHumanScore = websiteAudit?.humanScore ?? basePackage?.fluff?.humanScore ?? 85;
+  const combinedScore = websiteAudit?.score ?? 0;
+  const auditChecks = websiteAudit?.checks || [];
+  const auditSummaryText = [
+    `QuickSEO Audit Score: ${combinedScore}/100 (Human Tone: ${activeHumanScore}/100)`,
+    ...auditChecks.map(
+      (c) => `- ${c.category} (${c.points}/${c.maxPoints}): ${c.label}\n  Fix: ${c.howToFix}`
+    ),
+    `Suggested Title: ${activeSeoTitle}`,
+    `Suggested Meta: ${activeMeta}`,
+  ].join('\n');
 
   const htmlMetaTags = `<title>${activeSeoTitle}</title>\n<meta name="description" content="${activeMeta.replace(/"/g, '&quot;')}" />`;
   const faqsText = faqs.map((f, i) => `Q${i + 1}: ${f.q}\nA: ${f.a}`).join('\n\n');
@@ -1102,12 +1096,8 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
                     <SeoScoreGauge
                       score={combinedScore}
-                      title="SEO & Content Score"
-                      subtitle={
-                        typeof geminiResult?.seoScore === 'number'
-                          ? 'AI + Rule Check'
-                          : 'Rule-Based Score'
-                      }
+                      title="Website SEO & Content Score"
+                      subtitle="Fixed 100-Point Rule Audit"
                     />
                     <div className="flex items-center gap-3">
                       <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5">
@@ -1131,58 +1121,73 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                          <GraduationCap className="w-4 h-4" />
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                            <GraduationCap className="w-4 h-4" />
+                          </div>
+                          <h3 className="text-sm font-bold text-slate-900">
+                            SEO Coach & Score Breakdown
+                          </h3>
                         </div>
-                        <h3 className="text-sm font-bold text-slate-900">SEO Coach</h3>
+                        <p className="text-xs text-slate-500 mt-0.5 ml-9">
+                          Consistent rule-based breakdown showing exact points earned and how to improve your page.
+                        </p>
                       </div>
                       <CopyButton
-                        text={`QuickSEO Score: ${combinedScore}/100\nSEO Title: ${activeSeoTitle}\nMeta: ${activeMeta}`}
+                        text={auditSummaryText}
                         label="Copy Summary"
                         variant="secondary"
                         size="sm"
                       />
                     </div>
 
-                    <ul className="space-y-2.5">
-                      {liveSnippetEval.checks.map((item) => (
-                        <li
-                          key={item.id}
-                          className={`rounded-xl border p-3.5 ${
-                            item.status === 'pass'
-                              ? 'bg-emerald-50/50 border-emerald-200/70'
-                              : item.status === 'warn'
-                                ? 'bg-amber-50/60 border-amber-200/70'
-                                : 'bg-rose-50/60 border-rose-200/70'
-                          }`}
-                        >
-                          <p className="text-xs font-bold text-slate-900">{item.label}</p>
-                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{item.why}</p>
-                        </li>
-                      ))}
-
-                      {(geminiResult?.aiCoachFeedback?.length
-                        ? geminiResult.aiCoachFeedback.map((item, idx) => ({
-                            id: `ai-${idx}`,
-                            label: item.label,
-                            why: item.why,
-                            status: item.status || 'pass',
-                          }))
-                        : basePackage.coachBullets.slice(2)
-                      ).map((item) => (
-                        <li
-                          key={item.id}
-                          className={`rounded-xl border p-3.5 ${
-                            item.status === 'warn'
-                              ? 'bg-amber-50/50 border-amber-200/70'
-                              : 'bg-indigo-50/40 border-indigo-200/70'
-                          }`}
-                        >
-                          <p className="text-xs font-bold text-slate-900">{item.label}</p>
-                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{item.why}</p>
-                        </li>
-                      ))}
+                    <ul className="space-y-3">
+                      {auditChecks.map((item) => {
+                        const missingPts = item.maxPoints - item.points;
+                        return (
+                          <li
+                            key={item.id}
+                            className={`rounded-xl border p-4 space-y-1.5 ${
+                              item.status === 'pass'
+                                ? 'bg-emerald-50/50 border-emerald-200/80'
+                                : item.status === 'warn'
+                                  ? 'bg-amber-50/60 border-amber-200/80'
+                                  : 'bg-rose-50/60 border-rose-200/80'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                {item.category}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${
+                                  item.status === 'pass'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : item.status === 'warn'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {item.points} / {item.maxPoints} pts
+                              </span>
+                            </div>
+                            <p className="text-xs sm:text-sm font-bold text-slate-900">{item.label}</p>
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              <span className="font-semibold text-slate-700">Why: </span>
+                              {item.why}
+                            </p>
+                            {missingPts > 0 && item.howToFix && (
+                              <p className="text-xs text-slate-800 bg-white/80 border border-slate-200/70 rounded-lg px-2.5 py-2 leading-relaxed">
+                                <span className="font-bold text-indigo-700">
+                                  How to fix (+{missingPts} {missingPts === 1 ? 'pt' : 'pts'}):{' '}
+                                </span>
+                                {item.howToFix}
+                              </p>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
                 </div>

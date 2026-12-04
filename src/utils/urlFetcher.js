@@ -56,8 +56,9 @@ function extractKeywordSuggestion(title = '', url = '') {
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter(Boolean);
-  // Keep connector words like 'of'/'in'/'for' inside 2-5 word titles so phrases stay intact
-  return words.slice(0, 5).join(' ').toLowerCase();
+  // Allow up to 6 words so phrases like "Best Private University in Tamil Nadu" stay intact
+  const sliced = words.slice(0, words.length <= 7 ? 6 : 5).join(' ').toLowerCase();
+  return sliced.replace(/\s+(?:in|of|for|and|the|to|with|on|at)$/i, '').trim();
 }
 
 function isNoiseText(text = '') {
@@ -67,6 +68,12 @@ function isNoiseText(text = '') {
     return true;
   }
   if (/cookie policy|privacy policy|terms of (use|service)|all rights reserved|enable javascript|your browser does not support|subscribe to our newsletter|follow us on/i.test(clean)) {
+    return true;
+  }
+  if (/\bclose\b.*\bopen\b|\bopen\b.*\bclose\b/i.test(clean)) {
+    return true;
+  }
+  if (clean.length >= 10 && /[A-Z]{4,}/.test(clean) && !/[a-z]/.test(clean)) {
     return true;
   }
   return false;
@@ -114,11 +121,18 @@ function buildStructuredDraft({ title = '', metaDesc = '', sections = [], looseI
     pushUnique(title);
   }
 
+  // Keep informative standalone paragraphs ahead of menu/list bullets so key descriptions aren't truncated
+  const looseProse = looseItems.filter((item) => !item.startsWith('- '));
+  const looseBullets = looseItems.filter((item) => item.startsWith('- '));
+  for (const para of looseProse.slice(0, 4)) {
+    pushUnique(para);
+  }
+
   for (const sec of sections) {
     const headingClean = (sec.heading || '').replace(/\s+/g, ' ').trim();
     const bodyItems = (sec.items || []).filter((item) => {
       const norm = item.replace(/^-\s*/, '').toLowerCase();
-      return !seen.has(norm);
+      return !seen.has(norm) && !isNoiseText(item.replace(/^-\s*/, ''));
     });
     if (!bodyItems.length) continue;
 
@@ -136,14 +150,13 @@ function buildStructuredDraft({ title = '', metaDesc = '', sections = [], looseI
     if (parts.join('\n').length >= maxChars) break;
   }
 
-  for (const item of looseItems) {
+  for (const item of looseBullets) {
     if (parts.join('\n').length >= maxChars) break;
-    const isBullet = item.startsWith('- ');
     const raw = item.replace(/^-\s*/, '').replace(/\s+/g, ' ').trim();
     const key = raw.toLowerCase();
-    if (!raw || seen.has(key)) continue;
+    if (!raw || seen.has(key) || isNoiseText(raw)) continue;
     seen.add(key);
-    parts.push(isBullet ? `- ${raw}` : raw);
+    parts.push(`- ${raw}`);
   }
 
   const combined = parts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -363,11 +376,12 @@ function parseJinaMarkdown(mdText = '', fallbackBrand, slugTitle, normalized) {
       const cleanBullet = bulletMatch[1]
         .replace(/`([^`]+)`/g, ' $1 ')
         .replace(/\*\*|__/g, '')
+        .replace(/(^|\s)_([^_\n]+)_(?=\s|[.,;:!?]|$)/g, '$1$2')
         .replace(/\s+/g, ' ')
         .replace(/\s+([.,;:!?)])/g, '$1')
         .trim();
       const words = cleanBullet.split(/\s+/).length;
-      if (words >= 4 && cleanBullet.length >= 24 && cleanBullet.length <= 240) {
+      if (!isNoiseText(cleanBullet) && words >= 4 && cleanBullet.length >= 24 && cleanBullet.length <= 240) {
         const formatted = `- ${cleanBullet}`;
         if (activeSection && activeSection.items.length < 4) {
           activeSection.items.push(formatted);
@@ -381,11 +395,12 @@ function parseJinaMarkdown(mdText = '', fallbackBrand, slugTitle, normalized) {
     const cleanPara = rawLine
       .replace(/`([^`]+)`/g, ' $1 ')
       .replace(/\*\*|__/g, '')
+      .replace(/(^|\s)_([^_\n]+)_(?=\s|[.,;:!?]|$)/g, '$1$2')
       .replace(/\s+/g, ' ')
       .replace(/\s+([.,;:!?)])/g, '$1')
       .trim();
     const wordCount = cleanPara.split(/\s+/).length;
-    if (wordCount >= 6 && cleanPara.length >= 38 && cleanPara.length <= 480) {
+    if (!isNoiseText(cleanPara) && wordCount >= 6 && cleanPara.length >= 38 && cleanPara.length <= 480) {
       if (activeSection && activeSection.items.length < 3) {
         activeSection.items.push(cleanPara);
       } else {
