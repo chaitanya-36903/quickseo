@@ -1179,8 +1179,13 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                             </p>
                             {missingPts > 0 && item.howToFix && (
                               <p className="text-xs text-slate-800 bg-white/80 border border-slate-200/70 rounded-lg px-2.5 py-2 leading-relaxed">
-                                <span className="font-bold text-indigo-700">
-                                  How to fix (+{missingPts} {missingPts === 1 ? 'pt' : 'pts'}):{' '}
+                                <span
+                                  className={`font-bold ${
+                                    item.status === 'pass' ? 'text-emerald-700' : 'text-indigo-700'
+                                  }`}
+                                >
+                                  {item.status === 'pass' ? 'Optional boost' : 'How to fix'} (+{missingPts}{' '}
+                                  {missingPts === 1 ? 'pt' : 'pts'}):{' '}
                                 </span>
                                 {item.howToFix}
                               </p>

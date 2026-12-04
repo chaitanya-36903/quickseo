@@ -1808,10 +1808,22 @@ export function generateFaqsFromDraft({
 }
 
 function extractBrandLabel(url = '', title = '') {
-  const cleanTitle = title.split(/[|\-—:]/)[0]?.trim() || '';
-  if (cleanTitle && !/\.[a-z]{2,}$/i.test(cleanTitle) && cleanTitle.split(/\s+/).length <= 5) {
-    return cleanTitle;
+  const segments = title
+    .split(/\s*[|\-—:]\s*/)
+    .map((s) => s.trim())
+    .filter((s) => s && !/\.[a-z]{2,}$/i.test(s));
+
+  // Prefer explicit short brand segment when leading segment is a descriptive keyword phrase (e.g. "Best ... | Brand")
+  const primary = segments[0] || '';
+  if (primary) {
+    const primaryWords = primary.split(/\s+/).length;
+    const isDescriptiveLead =
+      primaryWords > 4 || /^(best|top|leading|how to|guide to|welcome to)\b/i.test(primary);
+    if (!isDescriptiveLead) return primary;
+    const secondaryBrand = segments.slice(1).find((s) => s.split(/\s+/).length >= 1 && s.split(/\s+/).length <= 4);
+    if (secondaryBrand) return secondaryBrand;
   }
+
   try {
     const normalized = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
     if (url.trim()) {
@@ -1822,7 +1834,7 @@ function extractBrandLabel(url = '', title = '') {
   } catch {
     // ignore URL parse error
   }
-  return cleanTitle || 'this pick';
+  return primary || 'this pick';
 }
 
 const DOMAIN_PROFILES = [
@@ -1942,7 +1954,14 @@ function detectDomainProfile(combinedText = '') {
       ? profile.keywords.flags
       : `${profile.keywords.flags}g`;
     const matches = combinedText.match(new RegExp(profile.keywords.source, flags)) || [];
-    const uniqueScore = new Set(matches.map((m) => m.toLowerCase())).size;
+    let uniqueScore = new Set(matches.map((m) => m.toLowerCase())).size;
+    if (
+      profile.id === 'institution' &&
+      uniqueScore > 0 &&
+      /\b(university|institute|research university)\b|\.(?:ac\.in|edu)\b/i.test(combinedText)
+    ) {
+      uniqueScore += 3;
+    }
     if (uniqueScore > bestScore) {
       bestScore = uniqueScore;
       bestProfile = profile;
@@ -2610,7 +2629,7 @@ export function evaluateWebsiteSeoAudit({
   const measuredMeta = existingMeta || fallbackLeadMeta;
   const metaChars = measuredMeta.length;
   const metaPx = measureTextPx(measuredMeta, '14px Arial, sans-serif');
-  const metaCut = metaPx > DESKTOP_META_MAX_PX || metaChars > 165;
+  const metaCut = metaChars > 165 || metaPx > DESKTOP_META_MAX_PX + 100;
 
   let metaLenPts = 0;
   if (hasStandaloneMeta && metaChars >= 120 && !metaCut) metaLenPts = 13;
