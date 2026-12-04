@@ -412,11 +412,14 @@ function trimCleanlyToSentenceOrWord(text, maxChars, maxPx = DESKTOP_META_MAX_PX
 
   // Prefer ending at sentence boundary if reasonably long
   const lastPeriod = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
-  if (lastPeriod >= 105) {
+  if (lastPeriod >= 85) {
     return slice.slice(0, lastPeriod + 1).trim();
   }
 
-  const trimmed = slice.replace(/[,;:\-–—]+$/, '').trim();
+  const trimmed = slice
+    .replace(/[,;:\-–—]+$/, '')
+    .replace(/\s+(?:in|on|at|to|for|of|with|by|from|and|or|but|as|the|a|an)$/i, '')
+    .trim();
   const finalStr = /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
   if (fits(finalStr)) return finalStr;
   return trimmed;
