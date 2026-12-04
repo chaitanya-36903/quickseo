@@ -66,8 +66,9 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
   const [fetchedMetaDesc, setFetchedMetaDesc] = useState('');
   const [urlStatus, setUrlStatus] = useState({ state: 'idle', message: '' });
   const lastFetchedUrlRef = useRef('');
-  const lastAutoDraftRef = useRef('');
   const inFlightFetchRef = useRef(null);
+  const fetchSeqRef = useRef(0);
+  const manualEditsRef = useRef({ title: false, keyword: false, draft: false });
 
   // Complete upfront optimization state (all tabs + all 3 angles stored at once)
   const [activeTab, setActiveTab] = useState('seo'); // 'seo' | 'share' | 'coach'
@@ -145,6 +146,28 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     115
   );
 
+  // Clear outputs/fields when changing from an old website URL to a new website URL
+  const resetForIncomingUrl = (keepManualDraftFirstTime = false) => {
+    setGeminiResult(null);
+    setHasGenerated(false);
+    setAiNote('');
+    setEditedSeoTitle('');
+    setEditedMeta('');
+    setEditedDirectAnswer('');
+    setEditedPosts({});
+    setEditingPlatform(null);
+    setFetchedPageContext('');
+    setFetchedMetaDesc('');
+    setTitle('');
+    setKeyword('');
+    if (!keepManualDraftFirstTime) {
+      setRawDraft('');
+      manualEditsRef.current.draft = false;
+    }
+    manualEditsRef.current.title = false;
+    manualEditsRef.current.keyword = false;
+  };
+
   // Live URL fetch helper
   const runUrlFetch = (candidateUrl, forceReplace = false) => {
     const clean = normalizeUrl(candidateUrl);
@@ -153,25 +176,38 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       return inFlightFetchRef.current.promise;
     }
     if (!forceReplace && lastFetchedUrlRef.current === clean) return Promise.resolve(null);
+
+    const prevFetchedUrl = lastFetchedUrlRef.current;
+    const isSwitchingSites = Boolean(prevFetchedUrl && prevFetchedUrl !== clean);
+    const keepUserTypedDraftOnly =
+      !prevFetchedUrl && !forceReplace && manualEditsRef.current.draft && Boolean(rawDraft.trim());
+
+    if (isSwitchingSites || forceReplace) {
+      resetForIncomingUrl(!forceReplace && keepUserTypedDraftOnly);
+    }
+
     lastFetchedUrlRef.current = clean;
+    const seq = ++fetchSeqRef.current;
 
     const promise = (async () => {
       setUrlStatus({ state: 'loading', message: 'Reading page content...' });
       try {
         const meta = await fetchUrlMetadata(clean);
+        if (fetchSeqRef.current !== seq) return null;
+
         setUrl(meta.url);
-        if (meta.title) {
-          setTitle((prev) => (forceReplace || !prev.trim() ? meta.title : prev));
+        lastFetchedUrlRef.current = normalizeUrl(meta.url);
+
+        if (forceReplace || isSwitchingSites || !manualEditsRef.current.title) {
+          setTitle(meta.title || '');
         }
         const fullDraft = (meta.rawDraft || meta.description || '').trim();
-        if (fullDraft) {
-          setRawDraft((prev) =>
-            forceReplace || !prev.trim() || prev === lastAutoDraftRef.current ? fullDraft : prev
-          );
-          lastAutoDraftRef.current = fullDraft;
+        if (fullDraft && (forceReplace || !keepUserTypedDraftOnly)) {
+          setRawDraft(fullDraft);
+          manualEditsRef.current.draft = false;
         }
-        if (meta.keyword) {
-          setKeyword((prev) => (forceReplace || !prev.trim() ? meta.keyword : prev));
+        if (forceReplace || isSwitchingSites || !manualEditsRef.current.keyword) {
+          setKeyword(meta.keyword || '');
         }
         setFetchedMetaDesc(meta.description || '');
         setFetchedPageContext(meta.pageContext || '');
@@ -189,16 +225,17 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
         });
         return meta;
       } catch {
+        if (fetchSeqRef.current !== seq) return null;
         setUrlStatus({ state: 'error', message: 'Could not read URL — add notes below' });
         return null;
       } finally {
-        if (inFlightFetchRef.current?.url === clean) {
+        if (inFlightFetchRef.current?.seq === seq) {
           inFlightFetchRef.current = null;
         }
       }
     })();
 
-    inFlightFetchRef.current = { url: clean, promise };
+    inFlightFetchRef.current = { url: clean, seq, promise };
     return promise;
   };
 
@@ -209,7 +246,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     }
     const timer = setTimeout(() => {
       runUrlFetch(url);
-    }, 600);
+    }, 500);
     return () => clearTimeout(timer);
   }, [url]);
 
@@ -224,7 +261,6 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     setEditedPosts({});
     setEditingPlatform(null);
     setAiNote('');
-    setHasGenerated(true);
 
     let nextUrl = url;
     let nextTitle = title;
@@ -242,15 +278,17 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       }
       if (fetched) {
         nextUrl = fetched.url || nextUrl;
-        if (!nextTitle.trim() && fetched.title) nextTitle = fetched.title;
+        nextTitle = fetched.title || nextTitle;
         const fetchedFullDraft = (fetched.rawDraft || fetched.description || '').trim();
-        if ((!nextDraft.trim() || nextDraft === lastAutoDraftRef.current) && fetchedFullDraft) {
+        if (fetchedFullDraft && (!manualEditsRef.current.draft || !nextDraft.trim())) {
           nextDraft = fetchedFullDraft;
         }
-        if (!nextKw.trim() && fetched.keyword) nextKw = fetched.keyword;
+        nextKw = fetched.keyword || nextKw;
         nextContext = fetched.pageContext || nextContext;
       }
     }
+
+    setHasGenerated(true);
 
     if (hasGeminiKey) {
       setIsOptimizing(true);
@@ -276,8 +314,9 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
   const handleClear = () => {
     lastFetchedUrlRef.current = '';
-    lastAutoDraftRef.current = '';
     inFlightFetchRef.current = null;
+    fetchSeqRef.current += 1;
+    manualEditsRef.current = { title: false, keyword: false, draft: false };
     setUrl('');
     setRawDraft('');
     setTitle('');
@@ -340,9 +379,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
   const websiteAudit = basePackage?.websiteAudit || null;
   const activeHumanScore = websiteAudit?.humanScore ?? basePackage?.fluff?.humanScore ?? 85;
   const combinedScore = websiteAudit?.score ?? 0;
+  const optimizedScore = websiteAudit?.optimizedScore ?? combinedScore;
   const auditChecks = websiteAudit?.checks || [];
   const auditSummaryText = [
-    `QuickSEO Audit Score: ${combinedScore}/100 (Human Tone: ${activeHumanScore}/100)`,
+    `QuickSEO Audit Score: ${combinedScore}/100 (With QuickSEO Fixes: ${optimizedScore}/100 | Human Tone: ${activeHumanScore}/100)`,
     ...auditChecks.map(
       (c) => `- ${c.category} (${c.points}/${c.maxPoints}): ${c.label}\n  Fix: ${c.howToFix}`
     ),
@@ -424,15 +464,24 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                     if (!next.trim()) {
                       lastFetchedUrlRef.current = '';
                       inFlightFetchRef.current = null;
-                      setFetchedPageContext('');
-                      setFetchedMetaDesc('');
+                      fetchSeqRef.current += 1;
+                      resetForIncomingUrl(false);
+                      setUrlStatus({ state: 'idle', message: '' });
+                    } else if (
+                      lastFetchedUrlRef.current &&
+                      normalizeUrl(next) !== lastFetchedUrlRef.current
+                    ) {
+                      lastFetchedUrlRef.current = '';
+                      inFlightFetchRef.current = null;
+                      fetchSeqRef.current += 1;
+                      resetForIncomingUrl(false);
                       setUrlStatus({ state: 'idle', message: '' });
                     }
                   }}
                   onPaste={(e) => {
-                    const pasted = e.clipboardData.getData('text');
+                    const pasted = e.clipboardData.getData('text').trim();
                     if (isValidHttpUrl(pasted)) {
-                      setTimeout(() => runUrlFetch(pasted, true), 60);
+                      setTimeout(() => runUrlFetch(pasted, true), 40);
                     }
                   }}
                   placeholder="https://yoursite.com/page"
@@ -464,7 +513,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
               id="input-draft"
               rows={7}
               value={rawDraft}
-              onChange={(e) => setRawDraft(e.target.value)}
+              onChange={(e) => {
+                manualEditsRef.current.draft = Boolean(e.target.value.trim());
+                setRawDraft(e.target.value);
+              }}
               placeholder="Website details will load here automatically when you fetch a URL, or paste your own notes..."
               className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
             />
@@ -495,7 +547,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                     id="input-title"
                     type="text"
                     value={title}
-                    onChange={(e) => setTitle(e.target.value)}
+                    onChange={(e) => {
+                      manualEditsRef.current.title = Boolean(e.target.value.trim());
+                      setTitle(e.target.value);
+                    }}
                     placeholder="Auto-extracted from URL or draft if blank"
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
@@ -508,7 +563,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                     id="input-keyword"
                     type="text"
                     value={keyword}
-                    onChange={(e) => setKeyword(e.target.value)}
+                    onChange={(e) => {
+                      manualEditsRef.current.keyword = Boolean(e.target.value.trim());
+                      setKeyword(e.target.value);
+                    }}
                     placeholder="Auto-detected if left blank"
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
@@ -1096,11 +1154,19 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
                     <SeoScoreGauge
                       score={combinedScore}
-                      title="Website SEO & Content Score"
+                      title="Current Page Score"
                       subtitle="Fixed 100-Point Rule Audit"
                     />
-                    <div className="flex items-center gap-3">
-                      <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="rounded-xl bg-emerald-50 border border-emerald-200/80 px-3.5 py-2.5">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                          With Fixes
+                        </p>
+                        <p className="text-xl font-extrabold text-emerald-800">
+                          {optimizedScore}/100
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
                         <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                           Human Tone
                         </p>
@@ -1108,7 +1174,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                           {activeHumanScore}/100
                         </p>
                       </div>
-                      <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5">
+                      <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
                         <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                           AI Clichés
                         </p>

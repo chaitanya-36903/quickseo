@@ -528,6 +528,18 @@ async function fetchFromCodeTabs(normalized, brand, slugTitle) {
   }
 }
 
+function sliceToSentence(text = '', maxChars = 650) {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  const sub = clean.slice(0, maxChars);
+  const lastPeriod = Math.max(sub.lastIndexOf('. '), sub.lastIndexOf('! '), sub.lastIndexOf('? '));
+  if (lastPeriod >= maxChars * 0.45) {
+    return sub.slice(0, lastPeriod + 1).trim();
+  }
+  const lastSpace = sub.lastIndexOf(' ');
+  return (lastSpace > 40 ? sub.slice(0, lastSpace) : sub).trim();
+}
+
 async function fetchWikiSummary(titleCandidate = '') {
   const clean = titleCandidate.split(/[|\-—:]/)[0]?.trim();
   if (!clean || clean.length < 3 || clean.split(/\s+/).length > 6) return '';
@@ -542,7 +554,7 @@ async function fetchWikiSummary(titleCandidate = '') {
     const data = await res.json();
     if (data?.type === 'disambiguation' || !data?.extract) return '';
     if (!hasEntityMatch(clean, data?.title || clean)) return '';
-    return data.extract.slice(0, 620).trim();
+    return sliceToSentence(data.extract, 640);
   } catch {
     return '';
   } finally {
@@ -570,7 +582,7 @@ async function fetchDuckDuckGoSummary(titleCandidate = '') {
       .map((item) => `- ${item.label.trim()}: ${String(item.value).replace(/\s+/g, ' ').trim()}`)
       .slice(0, 6);
     if (!abstract && !facts.length) return null;
-    return { abstract: abstract.slice(0, 680).trim(), facts };
+    return { abstract: sliceToSentence(abstract, 680), facts };
   } catch {
     return null;
   } finally {
@@ -684,13 +696,20 @@ export async function fetchUrlMetadata(rawUrl) {
 
   // Enrich sparse sites or headline-first pages with verified public overview & facts
   if (!result.rawDraft || result.rawDraft.length < 420 || !hasExplanatoryLead) {
-    const lookupTitle = result.title || brand;
-    const [wikiExtract, ddg] = await Promise.all([
-      fetchWikiSummary(lookupTitle),
-      fetchDuckDuckGoSummary(lookupTitle),
+    const titleHead = (result.title || '').split(/[|\-—:]/)[0]?.trim() || '';
+    const candidates = [...new Set([titleHead, brand].filter((c) => c && c.length >= 4))];
+    const primaryQuery = candidates[0] || brand;
+    const secondaryQuery = candidates[1] && candidates[1].toLowerCase() !== primaryQuery.toLowerCase() ? candidates[1] : '';
+
+    const [wikiPrimary, ddgPrimary, wikiBrand, ddgBrand] = await Promise.all([
+      fetchWikiSummary(primaryQuery),
+      fetchDuckDuckGoSummary(primaryQuery),
+      secondaryQuery ? fetchWikiSummary(secondaryQuery) : Promise.resolve(''),
+      secondaryQuery ? fetchDuckDuckGoSummary(secondaryQuery) : Promise.resolve(null),
     ]);
 
-    const verifiedOverview = ddg?.abstract || wikiExtract || '';
+    const ddg = ddgPrimary?.abstract ? ddgPrimary : ddgBrand?.abstract ? ddgBrand : ddgPrimary || ddgBrand;
+    const verifiedOverview = ddg?.abstract || wikiPrimary || wikiBrand || '';
     const contextAdditions = [];
 
     if (verifiedOverview && !result.rawDraft?.toLowerCase().includes(verifiedOverview.slice(0, 35).toLowerCase())) {
@@ -704,12 +723,12 @@ export async function fetchUrlMetadata(rawUrl) {
       const factSection = ddg?.facts?.length
         ? `\n## Key Facts\n${ddg.facts.join('\n')}`
         : '';
+      let combinedDraft = '';
       if (!hasExplanatoryLead) {
-        // Put verified overview first so SEO & social leads explain what the site actually is
         const pageContent = result.rawDraft?.trim()
           ? `\n\n## Page Highlights\n${result.rawDraft.trim()}`
           : '';
-        result.rawDraft = `${verifiedOverview}${factSection}${pageContent}`.slice(0, 2100).trim();
+        combinedDraft = `${verifiedOverview}${factSection}${pageContent}`;
         if (!result.description || result.description.length < 70 || !hasExplanatoryLead) {
           result.description = verifiedOverview.split(/(?<=[.!?])\s+/)[0] || result.description;
         }
@@ -720,8 +739,14 @@ export async function fetchUrlMetadata(rawUrl) {
         ]
           .filter(Boolean)
           .join('\n\n');
-        result.rawDraft = [result.rawDraft?.trim(), extra].filter(Boolean).join('\n\n').slice(0, 2100).trim();
+        combinedDraft = [result.rawDraft?.trim(), extra].filter(Boolean).join('\n\n');
       }
+      if (combinedDraft.length > 2100) {
+        const sub = combinedDraft.slice(0, 2100);
+        const cut = Math.max(sub.lastIndexOf('\n'), sub.lastIndexOf('. ') + 1);
+        combinedDraft = (cut > 1300 ? sub.slice(0, cut) : sub).trim();
+      }
+      result.rawDraft = combinedDraft.trim();
     }
 
     if (contextAdditions.length) {

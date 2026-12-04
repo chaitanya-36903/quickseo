@@ -2560,6 +2560,7 @@ export function evaluateWebsiteSeoAudit({
   const cleanUrl = url.trim();
   const cleanTitle = title.trim();
   const cleanKw = keyword.trim();
+  const brandFromUrl = cleanUrl ? extractBrandLabel(cleanUrl, cleanTitle) : '';
   const parsedDraft = parseStructuredDraft(rawDraft);
   const ctx = parseContextSignals(pageContext);
   const proseText = parsedDraft.proseParagraphs.join(' ').trim();
@@ -2575,55 +2576,73 @@ export function evaluateWebsiteSeoAudit({
   ]);
   const headingCount = uniqueSections.size + (parsedDraft.explicitH1 || ctx.sections.length ? 1 : 0);
 
-  // Pillar 1: Page Title & Keyword Placement (25 pts)
+  // Pillar 1: Page Title & Topic Relevance (25 pts)
   const titleChars = cleanTitle.length;
   const titleDesktopPx = measureTextPx(cleanTitle, '20px Arial, sans-serif');
-  const titleCut = titleDesktopPx > DESKTOP_TITLE_MAX_PX || titleChars > 60;
+  const titleCut = titleChars > 65 || titleDesktopPx > DESKTOP_TITLE_MAX_PX + 25;
   let titleLenPts = 0;
-  if (titleChars >= 35 && !titleCut) titleLenPts = 15;
-  else if (titleChars >= 20 && !titleCut) titleLenPts = 10;
-  else if (titleCut) titleLenPts = 7;
-  else if (titleChars > 0) titleLenPts = 4;
+  if (titleChars >= 30 && !titleCut) titleLenPts = 15;
+  else if (titleCut && titleChars <= 82) titleLenPts = 11;
+  else if (titleChars >= 18 && !titleCut) titleLenPts = 11;
+  else if (titleChars > 0) titleLenPts = 8;
 
-  const hasKwInTitle = cleanKw
+  const hasFullKw = cleanKw
     ? cleanTitle.toLowerCase().includes(cleanKw.toLowerCase()) || hasKeywordOverlap(cleanTitle, cleanKw)
+    : false;
+  const hasBrandOrPartial = cleanKw
+    ? (brandFromUrl && cleanTitle.toLowerCase().includes(brandFromUrl.toLowerCase())) ||
+      cleanKw
+        .toLowerCase()
+        .split(/\s+/)
+        .some((w) => w.length >= 4 && cleanTitle.toLowerCase().includes(w))
     : Boolean(cleanTitle);
+
   const firstKwWord = cleanKw.toLowerCase().split(/\s+/)[0] || '';
-  const kwEarly = cleanKw && hasKwInTitle && firstKwWord && cleanTitle.toLowerCase().indexOf(firstKwWord) <= 32;
-  const titleKwPts = cleanKw ? (kwEarly ? 10 : hasKwInTitle ? 7 : 0) : cleanTitle.length >= 20 ? 8 : 4;
+  const kwEarly = cleanKw && hasFullKw && firstKwWord && cleanTitle.toLowerCase().indexOf(firstKwWord) <= 35;
+  const titleKwPts = cleanKw
+    ? kwEarly
+      ? 10
+      : hasFullKw
+        ? 8
+        : hasBrandOrPartial
+          ? 7
+          : 3
+    : cleanTitle.length >= 20
+      ? 9
+      : 5;
   const titlePts = titleLenPts + titleKwPts;
 
-  let titleLabel = `Page Title is well balanced (${titleChars} chars / ${titleDesktopPx}px)`;
-  let titleWhy = 'Your title fits cleanly on desktop and mobile results while signaling the main topic clearly.';
-  let titleFix = 'Keep this concise title and avoid adding extra brand suffixes that push it over 60 characters.';
+  let titleLabel = `Strong Page Title (${titleChars} chars / ${titleDesktopPx}px)`;
+  let titleWhy = 'Your title fits cleanly in Google search results while signaling your brand and topic clearly.';
+  let titleFix = 'Keep this concise title structure without exceeding ~62 characters.';
 
   if (!cleanTitle) {
     titleLabel = 'Missing Page Title (0/25 pts)';
-    titleWhy = 'Search engines rely on the <title> tag first to understand what your page is about and display a clickable link.';
+    titleWhy = 'Search engines inspect the <title> tag first to rank your page and display the clickable search headline.';
     titleFix = suggestedTitle
-      ? `Add the optimized 50–58 char title from SEO & Share: "${suggestedTitle}".`
-      : 'Write a clear 50–58 character title placing your main topic first.';
+      ? `Add the optimized title from SEO & Share: "${suggestedTitle}".`
+      : 'Write a clear 45–58 character title placing your main topic first.';
   } else if (titleCut) {
-    titleLabel = `Page Title gets cut off on Google (${titleChars} chars / ${titleDesktopPx}px)`;
-    titleWhy = `Google truncates titles wider than ~580px (~60 chars) with "...", hiding your brand or ending words mid-phrase.`;
+    titleLabel = `Page Title runs slightly long (${titleChars} chars / ${titleDesktopPx}px)`;
+    titleWhy = 'Google clips titles wider than ~60–65 characters with "...", which can hide trailing words or your brand name.';
     titleFix = suggestedTitle
-      ? `Replace it with the tighter title in SEO & Share ("${suggestedTitle}") so every word shows cleanly.`
-      : 'Trim filler words and keep the title under 58 characters (570px).';
-  } else if (cleanKw && !hasKwInTitle) {
-    titleLabel = `Page Title misses target topic "${cleanKw}"`;
-    titleWhy = 'Searchers and crawlers weigh words inside the page title heavily; missing the main search topic lowers relevance.';
+      ? `Tighten to "${suggestedTitle}" (in SEO & Share) so 100% of the headline stays visible.`
+      : 'Trim extra words so the full title fits under 60 characters.';
+  } else if (cleanKw && !hasFullKw && !hasBrandOrPartial) {
+    titleLabel = `Page Title misses topic "${cleanKw}"`;
+    titleWhy = 'Searchers look for matching words right in your headline; missing your core topic reduces click-through rate.';
     titleFix = suggestedTitle
-      ? `Switch to "${suggestedTitle}" in SEO & Share to place "${cleanKw}" near the front.`
+      ? `Switch to "${suggestedTitle}" in SEO & Share to include your main topic upfront.`
       : `Include "${cleanKw}" naturally near the beginning of your title.`;
-  } else if (titleChars < 35) {
-    titleLabel = `Page Title is too short (${titleChars} chars)`;
-    titleWhy = 'Very short titles waste headline space where you can communicate value, location, or key offerings to earn clicks.';
+  } else if (titleChars < 30) {
+    titleLabel = `Short branded Page Title (${titleChars} chars)`;
+    titleWhy = 'Short brand titles work for navigation, but adding your main offering or category captures new discovery searches.';
     titleFix = suggestedTitle
-      ? `Expand with specific value — e.g., "${suggestedTitle}".`
-      : 'Add 1 concise descriptor (who it is for, city, or key offering) to hit 45–58 characters.';
+      ? `Expand with your core offering — e.g., "${suggestedTitle}".`
+      : 'Add your main service or category alongside your brand to hit 45–58 characters.';
   }
 
-  // Pillar 2: Page Meta Description (20 pts)
+  // Pillar 2: Meta Description & Snippet Quality (20 pts)
   const fallbackLeadMeta = parsedDraft.proseSentences.slice(0, 2).join(' ').trim();
   const hasStandaloneMeta = Boolean(existingMeta);
   const measuredMeta = existingMeta || fallbackLeadMeta;
@@ -2632,113 +2651,125 @@ export function evaluateWebsiteSeoAudit({
   const metaCut = metaChars > 165 || metaPx > DESKTOP_META_MAX_PX + 100;
 
   let metaLenPts = 0;
-  if (hasStandaloneMeta && metaChars >= 120 && !metaCut) metaLenPts = 13;
-  else if (hasStandaloneMeta && ((metaChars >= 60 && metaChars < 120) || (metaCut && metaChars <= 190))) metaLenPts = 8;
-  else if (metaChars > 0) metaLenPts = 5;
+  if (hasStandaloneMeta && metaChars >= 110 && !metaCut) metaLenPts = 13;
+  else if (hasStandaloneMeta && metaChars >= 70 && !metaCut) metaLenPts = 10;
+  else if (hasStandaloneMeta && metaCut && metaChars <= 200) metaLenPts = 10;
+  else if (metaChars >= 70) metaLenPts = 8;
+  else if (metaChars > 0) metaLenPts = 6;
 
   const hasKwInMeta = cleanKw
     ? measuredMeta.toLowerCase().includes(cleanKw.toLowerCase()) || hasKeywordOverlap(measuredMeta, cleanKw)
     : Boolean(measuredMeta);
-  const metaKwPts = measuredMeta ? (cleanKw ? (hasKwInMeta ? 7 : 0) : 5) : 0;
+  const hasBrandInMeta = brandFromUrl && measuredMeta.toLowerCase().includes(brandFromUrl.toLowerCase());
+  const metaKwPts = measuredMeta
+    ? cleanKw
+      ? hasKwInMeta
+        ? 7
+        : hasBrandInMeta
+          ? 5
+          : 2
+      : 6
+    : 0;
   const metaPts = metaLenPts + metaKwPts;
 
-  let metaLabel = `Strong Meta Description (${metaChars} chars)`;
-  let metaWhy = 'Your page description fits Google without clipping and clearly reflects the main search topic.';
-  let metaFix = 'No change needed here — keep leading with a clear benefit sentence.';
+  let metaLabel = `Well-balanced Meta Description (${metaChars} chars)`;
+  let metaWhy = 'Your description reads cleanly in Google results without mid-sentence cutoff and highlights key value.';
+  let metaFix = 'Keep this concise summary; update only if you want to test a stronger call-to-action.';
 
   if (!measuredMeta) {
-    metaLabel = 'No Meta Description detected on page';
-    metaWhy = 'Without a dedicated <meta name="description"> tag, Google pulls random text or nav menus into search results.';
+    metaLabel = 'No Meta Description detected';
+    metaWhy = 'Without a dedicated <meta name="description"> tag, search engines grab random page fragments or menu text.';
     metaFix = suggestedMeta
-      ? `Paste the ready-to-use meta tag from SEO & Share: "${suggestedMeta}".`
-      : 'Write a clear 140–155 character summary covering who it is for and what you offer.';
-  } else if (!hasStandaloneMeta) {
-    metaLabel = 'No standalone <meta> description tag found on URL';
-    metaWhy = `Only draft text (${metaChars} chars) was available instead of an explicit page meta description tag.`;
+      ? `Paste the ready-to-use meta description from SEO & Share: "${suggestedMeta}".`
+      : 'Write a 135–155 character summary covering what you offer and who it helps.';
+  } else if (!hasStandaloneMeta && metaChars < 100) {
+    metaLabel = `Lead snippet needs dedicated Meta Description (${metaChars} chars)`;
+    metaWhy = 'Writing an explicit 135–155 character summary improves Google click-through rate compared to raw draft openers.';
     metaFix = suggestedMeta
-      ? `Add <meta name="description"> using the snippet in SEO & Share ("${suggestedMeta}").`
-      : 'Add a dedicated 140–155 character <meta name="description"> tag in your page <head>.';
-  } else if (metaChars < 120) {
-    metaLabel = `Live Meta Description is too brief (${metaChars} chars)`;
-    metaWhy = 'Short or banner-only meta text misses the 120–160 char window, reducing clicks from Google searchers.';
+      ? `Use the complete meta description in SEO & Share: "${suggestedMeta}".`
+      : 'Add a dedicated 135–155 character <meta name="description"> tag in your page <head>.';
+  } else if (metaChars < 75) {
+    metaLabel = `Live Meta Description is brief (${metaChars} chars)`;
+    metaWhy = 'Short descriptions leave valuable search preview space unused instead of explaining programs, features, or location.';
     metaFix = suggestedMeta
-      ? `Update your site meta tag to the complete 140–155 char version in SEO & Share ("${suggestedMeta}").`
-      : `Expand your description to 140–155 characters and mention "${cleanKw || 'your core offering'}".`;
+      ? `Replace with the fuller 140–155 char snippet in SEO & Share ("${suggestedMeta}").`
+      : `Expand toward 135–155 characters with core specifics and "${cleanKw || 'your offering'}".`;
+  } else if (metaChars < 110) {
+    metaLabel = `Concise Meta Description (${metaChars} chars — room to enrich)`;
+    metaWhy = 'Your snippet is clean and readable, though using ~135–155 characters lets you highlight one extra key benefit.';
+    metaFix = suggestedMeta
+      ? `Optional: test the expanded snippet in SEO & Share ("${suggestedMeta}").`
+      : 'Consider adding 1 extra specific phrase (location, specialty, or key outcome) up to 150 chars.';
   } else if (metaCut) {
-    metaLabel = `Live Meta Description gets truncated (${metaChars} chars)`;
-    metaWhy = 'Google cuts descriptions longer than ~160 chars, breaking callouts or location details mid-sentence.';
+    metaLabel = `Live Meta Description may truncate (${metaChars} chars)`;
+    metaWhy = 'Descriptions past ~160 chars get truncated by Google with "...", potentially cutting off important details.';
     metaFix = suggestedMeta
-      ? `Use the trimmed 140–155 char snippet in SEO & Share ("${suggestedMeta}").`
-      : 'Tighten your meta description under 155 characters ending cleanly on a complete sentence.';
+      ? `Tighten to "${suggestedMeta}" from SEO & Share so it finishes cleanly on a complete sentence.`
+      : 'Tighten under 155 characters ending on a clean sentence.';
   } else if (cleanKw && !hasKwInMeta) {
-    metaLabel = `Meta Description misses "${cleanKw}"`;
-    metaWhy = 'Google bolds matching search terms inside your snippet; adding the core topic increases click-through rate.';
-    metaFix = `Work "${cleanKw}" naturally into sentence 1 of your meta description (staying under 155 chars).`;
+    metaLabel = `Meta Description can include "${cleanKw}"`;
+    metaWhy = 'Google bolds matching search terms inside descriptions, making your listing stand out visually.';
+    metaFix = suggestedMeta
+      ? `Check SEO & Share's snippet ("${suggestedMeta}") which naturally includes your topic.`
+      : `Mention "${cleanKw}" naturally in the first sentence.`;
   }
 
   // Pillar 3: Page Content Depth & Headings (25 pts)
   let depthPts = 0;
-  if (plainWordCount >= 180) depthPts = 15;
-  else if (plainWordCount >= 90) depthPts = 11;
-  else if (plainWordCount >= 35) depthPts = 6;
-  else if (plainWordCount > 0) depthPts = 3;
+  if (plainWordCount >= 150) depthPts = 15;
+  else if (plainWordCount >= 80) depthPts = 12;
+  else if (plainWordCount >= 35) depthPts = 8;
+  else if (plainWordCount >= 15) depthPts = 5;
+  else if (plainWordCount > 0) depthPts = 2;
 
-  let structurePts = 1;
-  if (headingCount >= 4) structurePts = 10;
-  else if (headingCount >= 2) structurePts = 7;
-  else if (headingCount === 1) structurePts = 4;
+  let structurePts = 2;
+  if (headingCount >= 3) structurePts = 10;
+  else if (headingCount >= 1) structurePts = 7;
   if (plainWordCount === 0 && uniqueSections.size === 0) structurePts = 0;
   const contentPts = depthPts + structurePts;
 
-  let contentLabel = `Rich Content & Headings (${plainWordCount} words, ${uniqueSections.size} sections)`;
-  let contentWhy = 'Detailed explanatory copy with clear H2/H3 section headers helps both search engines and human readers scan quickly.';
-  let contentFix = 'Keep clear H2/H3 headings separating each major offering, audience, and next step.';
+  let contentLabel = `Solid Content Depth & Structure (${plainWordCount} words, ${uniqueSections.size} sections)`;
+  let contentWhy = 'Comprehensive explanatory text paired with H2/H3 section headings helps search engines index all core topics.';
+  let contentFix = 'Keep organizing content into clear H2 sections with 2–3 informative sentences per section.';
 
   if (plainWordCount < 35) {
-    contentLabel = `Thin Page Copy (${plainWordCount} words extracted)`;
-    contentWhy = 'Pages with under 35 informative words give Google almost zero context about offerings, location, or credibility.';
+    contentLabel = `Thin Copy Depth (${plainWordCount} words extracted)`;
+    contentWhy = 'Very short copy gives search engines too little context to rank for multiple relevant searches.';
     contentFix =
-      'Add 150–250 words covering what you offer, who it helps, location/eligibility, and paste the H1–H3 outline from SEO & Share.';
-  } else if (plainWordCount < 180 || uniqueSections.size < 2) {
+      'Add 120–200 words describing what you offer, who it is for, and key highlights — or use the H1–H3 layout from SEO & Share.';
+  } else if (plainWordCount < 150 || uniqueSections.size < 2) {
     contentLabel = `Moderate Page Depth (${plainWordCount} words, ${uniqueSections.size} section heading${uniqueSections.size === 1 ? '' : 's'})`;
-    contentWhy = 'Adding clear H2/H3 section headings and slightly deeper factual copy helps rank for multiple related searches.';
+    contentWhy = 'Expanding informative body copy past 150 words with 2–3 clear H2 sections improves topical authority and readability.';
     contentFix =
-      'Use the Structured H1–H3 Headings block in SEO & Share and expand thin sections to 2–3 informative sentences each.';
+      'Adopt the Structured H1–H3 Headings block in SEO & Share and flesh out key sections with factual details.';
   }
 
-  // Pillar 4: Direct Overview & Visitor FAQ Readiness (15 pts)
+  // Pillar 4: Direct Overview & Visitor Clarity (15 pts)
   const overviewWords = proseText.split(/\s+/).filter(Boolean).length;
-  const overviewPts = overviewWords >= 22 ? 7 : overviewWords >= 8 ? 4 : 0;
-  const faqSignalPts =
-    ctx.extractedFaqs.length >= 2
-      ? 8
-      : parsedDraft.bulletFacts.length >= 3 || uniqueSections.size >= 3
-        ? 5
-        : plainWordCount >= 20
-          ? 2
-          : 0;
+  const overviewPts = overviewWords >= 18 ? 8 : overviewWords >= 8 ? 5 : 2;
+  const hasRichFacts =
+    ctx.extractedFaqs.length >= 2 ||
+    parsedDraft.bulletFacts.length >= 2 ||
+    uniqueSections.size >= 3 ||
+    parsedDraft.proseSentences.length >= 3;
+  const faqSignalPts = ctx.extractedFaqs.length >= 2 ? 7 : hasRichFacts ? 6 : plainWordCount >= 20 ? 3 : 1;
   const clarityPts = overviewPts + faqSignalPts;
 
-  let clarityLabel = 'Clear Overview & FAQ / Key-Fact Signals';
-  let clarityWhy = 'Pages that state a crisp 2-sentence overview plus direct Q&As perform strongly in both traditional results and AI summaries.';
-  let clarityFix = 'Keep the Direct Answer Summary near the top of your page and add JSON-LD FAQ schema where applicable.';
+  let clarityLabel = 'Clear Overview & Visitor Information Signals';
+  let clarityWhy = 'A clear introductory overview paired with organized highlights answers what the site does immediately.';
+  let clarityFix = 'Copy the Direct Answer Summary and Visitor FAQs from SEO & Share to make answers even easier to scan.';
 
   if (clarityPts < 12) {
-    clarityLabel =
-      ctx.extractedFaqs.length === 0
-        ? 'Missing explicit Direct Summary or Visitor FAQ block'
-        : 'Overview summary could be clearer';
-    clarityWhy =
-      'Visitors and AI answer engines look for a crisp 2-sentence overview plus direct answers to common questions.';
-    clarityFix =
-      'Copy the Direct Answer Summary (top of page) and Visitor FAQs (bottom of page) from the SEO & Share tab.';
+    clarityLabel = 'Could provide a clearer Direct Overview & FAQs';
+    clarityWhy = 'Adding a crisp 2-sentence overview plus 3–4 direct visitor FAQs reduces bounce rate and captures quick-answer placements.';
+    clarityFix = 'Paste the generated Direct Answer Summary (top of page) and Visitor FAQs (lower section) from SEO & Share.';
   }
 
   // Pillar 5: Clean URL & Natural Human Tone (15 pts)
-  const isCleanHttps = cleanUrl && /^https:\/\/.+\..+/i.test(cleanUrl) && cleanUrl.length <= 70 && !cleanUrl.includes('?');
+  const isCleanHttps = cleanUrl && /^https:\/\/.+\..+/i.test(cleanUrl) && cleanUrl.length <= 75 && !cleanUrl.includes('?');
   const isValidUrl = cleanUrl && /^https?:\/\/.+\..+/i.test(cleanUrl);
   const urlPts = isCleanHttps ? 7 : isValidUrl ? 5 : 2;
-  const tonePts = humanScore >= 90 ? 8 : humanScore >= 75 ? 6 : humanScore >= 55 ? 4 : 2;
+  const tonePts = humanScore >= 85 ? 8 : humanScore >= 70 ? 6 : humanScore >= 55 ? 4 : 2;
   const techPts = urlPts + tonePts;
 
   const techLabel =
@@ -2747,20 +2778,20 @@ export function evaluateWebsiteSeoAudit({
       : isCleanHttps
         ? `Clean HTTPS URL & Natural Human Tone (${humanScore}/100)`
         : !cleanUrl
-          ? `Add Website URL + Natural Tone (${humanScore}/100)`
-          : `URL works; Natural Human Tone (${humanScore}/100)`;
+          ? `Add Page URL + Natural Tone (${humanScore}/100)`
+          : `Valid URL & Natural Human Tone (${humanScore}/100)`;
   const techWhy =
     clicheCount > 0 && clicheFirstMatch
-      ? `Phrases like "${clicheFirstMatch.matchedText}" sound automated — swapping to "${clicheFirstMatch.replacement}" builds real reader trust.`
+      ? `Phrases like "${clicheFirstMatch.matchedText}" feel templated — replacing with "${clicheFirstMatch.replacement}" keeps copy credible.`
       : isCleanHttps
-        ? 'Short, HTTPS-secured URLs and natural language improve social link previews and keep readers engaged.'
-        : 'Clean HTTPS URLs without query parameters build trust in Google and generate cleaner WhatsApp link previews.';
+        ? 'Clean HTTPS links generate reliable preview cards on WhatsApp/LinkedIn and build immediate trust.'
+        : 'Adding a clean HTTPS page URL improves preview cards across search and social sharing.';
   const techFix =
     clicheCount > 0
-      ? 'Review the cleaned copy in SEO & Share and Social Posts where robotic clichés have already been stripped.'
+      ? 'Use the cleaned copy in SEO & Share and Social Posts where robotic clichés are already removed.'
       : !isCleanHttps
-        ? 'Use a short, readable HTTPS URL slug (under 65 chars without "?" tracking parameters).'
-        : 'Maintain natural, factual phrasing with concrete specifics rather than buzzwords.';
+        ? 'Publish at a short HTTPS URL slug without long tracking parameters.'
+        : 'Keep writing naturally with specific, factual details.';
 
   const checks = [
     {
@@ -2768,8 +2799,8 @@ export function evaluateWebsiteSeoAudit({
       category: 'Title & Topic',
       points: titlePts,
       maxPoints: 25,
-      passed: titlePts >= 22,
-      status: titlePts >= 22 ? 'pass' : titlePts >= 14 ? 'warn' : 'error',
+      passed: titlePts >= 20,
+      status: titlePts >= 20 ? 'pass' : titlePts >= 14 ? 'warn' : 'error',
       label: titleLabel,
       why: titleWhy,
       howToFix: titleFix,
@@ -2779,8 +2810,8 @@ export function evaluateWebsiteSeoAudit({
       category: 'Meta Description',
       points: metaPts,
       maxPoints: 20,
-      passed: metaPts >= 17,
-      status: metaPts >= 17 ? 'pass' : metaPts >= 10 ? 'warn' : 'error',
+      passed: metaPts >= 16,
+      status: metaPts >= 16 ? 'pass' : metaPts >= 11 ? 'warn' : 'error',
       label: metaLabel,
       why: metaWhy,
       howToFix: metaFix,
@@ -2790,8 +2821,8 @@ export function evaluateWebsiteSeoAudit({
       category: 'Depth & Headings',
       points: contentPts,
       maxPoints: 25,
-      passed: contentPts >= 20,
-      status: contentPts >= 20 ? 'pass' : contentPts >= 12 ? 'warn' : 'error',
+      passed: contentPts >= 19,
+      status: contentPts >= 19 ? 'pass' : contentPts >= 12 ? 'warn' : 'error',
       label: contentLabel,
       why: contentWhy,
       howToFix: contentFix,
@@ -2802,7 +2833,7 @@ export function evaluateWebsiteSeoAudit({
       points: clarityPts,
       maxPoints: 15,
       passed: clarityPts >= 12,
-      status: clarityPts >= 12 ? 'pass' : clarityPts >= 7 ? 'warn' : 'error',
+      status: clarityPts >= 12 ? 'pass' : clarityPts >= 8 ? 'warn' : 'error',
       label: clarityLabel,
       why: clarityWhy,
       howToFix: clarityFix,
@@ -2820,10 +2851,22 @@ export function evaluateWebsiteSeoAudit({
     },
   ];
 
-  const totalScore = checks.reduce((sum, c) => sum + c.points, 0);
+  const totalScore = Math.min(100, Math.max(0, checks.reduce((sum, c) => sum + c.points, 0)));
+
+  // Deterministic projected readiness score when applying QuickSEO's fixed Title, Meta, H1-H3, Direct Answer & FAQs
+  const optTitlePts = suggestedTitle ? 25 : titlePts;
+  const optMetaPts = suggestedMeta ? 20 : metaPts;
+  const optContentPts = Math.max(contentPts, Math.min(25, depthPts + 10));
+  const optClarityPts = 15; // Direct Answer Summary + Visitor FAQs generated
+  const optTechPts = Math.max(techPts, urlPts + 8); // AI clichés stripped cleanly
+  const optimizedScore = Math.min(
+    100,
+    Math.max(totalScore, optTitlePts + optMetaPts + optContentPts + optClarityPts + optTechPts)
+  );
 
   return {
-    score: Math.min(100, Math.max(0, totalScore)),
+    score: totalScore,
+    optimizedScore,
     humanScore: Math.min(100, Math.max(0, Math.round(humanScore))),
     clicheCount,
     checks,
