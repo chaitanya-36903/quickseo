@@ -2648,7 +2648,7 @@ export function evaluateWebsiteSeoAudit({
   const measuredMeta = existingMeta || fallbackLeadMeta;
   const metaChars = measuredMeta.length;
   const metaPx = measureTextPx(measuredMeta, '14px Arial, sans-serif');
-  const metaCut = metaChars > 165 || metaPx > DESKTOP_META_MAX_PX + 100;
+  const metaCut = metaChars > 165 || (metaChars > 158 && metaPx > DESKTOP_META_MAX_PX + 100);
 
   let metaLenPts = 0;
   if (hasStandaloneMeta && metaChars >= 110 && !metaCut) metaLenPts = 13;

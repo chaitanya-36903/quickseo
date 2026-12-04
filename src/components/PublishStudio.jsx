@@ -239,13 +239,18 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     return promise;
   };
 
+  const runUrlFetchRef = useRef(runUrlFetch);
+  useEffect(() => {
+    runUrlFetchRef.current = runUrlFetch;
+  });
+
   // Auto-fetch on URL entry (debounced)
   useEffect(() => {
     if (!url.trim() || !isValidHttpUrl(url)) {
       return;
     }
     const timer = setTimeout(() => {
-      runUrlFetch(url);
+      runUrlFetchRef.current?.(url);
     }, 500);
     return () => clearTimeout(timer);
   }, [url]);
