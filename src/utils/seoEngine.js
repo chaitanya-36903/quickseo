@@ -330,7 +330,12 @@ export function autoFixTitleMeta({ title = '', meta = '', keyword = '' }) {
       kw && !hasKeywordOverlap(subject, kw)
         ? `${subject} for ${kw}: ${lowercaseFirst(cleanPhrase)} with clear overview details and official resources.`
         : `${toTitleCase(kw || subject)}: ${lowercaseFirst(cleanPhrase)} — clear details and direct access on the official page.`;
-  } else if (kw && !nextMeta.toLowerCase().includes(kw.toLowerCase()) && !hasKeywordOverlap(nextMeta, kw)) {
+  } else if (
+    kw &&
+    !/^[A-Z]{2,}/.test(nextMeta) &&
+    !nextMeta.toLowerCase().includes(kw.toLowerCase()) &&
+    !hasKeywordOverlap(nextMeta, kw)
+  ) {
     nextMeta = `${capitalizeFirst(kw)}: ${lowercaseFirst(nextMeta)}`;
   }
 
@@ -1924,27 +1929,49 @@ export function generateDistributionPack({
     closingQuestion = `What’s one ${domain.noun} for ${topic} you wish you had found sooner?`;
   } else {
     // 'viral' — high-contrast hook + crisp shift + scannable bullets
-    const viralHooks = [
-      [
-        `Most ${domain.audience} settle for average ${topic} for one simple reason:`,
-        `They get stuck dealing with ${domain.painPoint} 👇`,
-      ],
-      [
-        `Finding a ${domain.noun} for ${topic} you can actually trust shouldn’t be hard.`,
-        `Here’s why ${brand} is worth paying attention to 👇`,
-      ],
-      [
-        `Stop settling for generic ${topic} options.`,
-        `Here’s what separates ${brand} from the rest 👇`,
-      ],
-    ];
+    const isNamedEntity = domain.id === 'institution' || hasKeywordOverlap(brand, topic);
+    const viralHooks = isNamedEntity
+      ? [
+          [
+            `Looking for verified details on ${brand}?`,
+            `Skip outdated third-party summaries—here’s what stands out directly from the source 👇`,
+          ],
+          [
+            `Worth bookmarking for ${domain.audience}:`,
+            `Here’s what makes ${brand} stand out right now 👇`,
+          ],
+          [
+            `Most ${domain.audience} miss half of what ${brand} actually offers.`,
+            `Here is a quick, clear overview 👇`,
+          ],
+        ]
+      : [
+          [
+            `Most ${domain.audience} settle for average ${topic} for one simple reason:`,
+            `They get stuck dealing with ${domain.painPoint} 👇`,
+          ],
+          [
+            `Finding a ${domain.noun} for ${topic} you can actually trust shouldn’t be hard.`,
+            `Here’s why ${brand} is worth paying attention to 👇`,
+          ],
+          [
+            `Stop settling for generic ${topic} options.`,
+            `Here’s what separates ${brand} from the rest 👇`,
+          ],
+        ];
     [hookLine1, hookLine2] = viralHooks[v];
     bodyIntro =
       leadContext ||
-      `❌ Average ${topic}: inconsistent, hard to trust.\n✅ ${brand}: built for ${domain.audience} who care about quality.`;
-    sectionLabel = `Why people choose it:`;
-    formattedBullets = liBullets.map((b) => `→ ${b}`).join('\n');
-    closingQuestion = `What’s your go-to ${domain.noun} for ${topic} right now? Drop it in the comments 👇`;
+      (isNamedEntity
+        ? `${brand} brings together key updates and official information for ${domain.audience}.`
+        : `❌ Average ${topic}: inconsistent, hard to trust.\n✅ ${brand}: built for ${domain.audience} who care about quality.`);
+    sectionLabel = isNamedEntity ? `Key highlights on the page:` : `Why people choose it:`;
+    formattedBullets = liBullets
+      .map((b) => `→ ${b.replace(/^Key sections include\s+/i, '')}`)
+      .join('\n');
+    closingQuestion = isNamedEntity
+      ? `Have you explored any of these programs or updates from ${brand}?`
+      : `What’s your go-to ${domain.noun} for ${topic} right now? Drop it in the comments 👇`;
   }
 
   const hookBlock = `${hookLine1}\n${hookLine2}`;
