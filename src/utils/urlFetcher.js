@@ -55,8 +55,9 @@ function extractKeywordSuggestion(title = '', url = '') {
   const words = cleanTitle
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .split(/\s+/)
-    .filter((w) => w.length > 2);
-  return words.slice(0, 3).join(' ').toLowerCase();
+    .filter(Boolean);
+  // Keep connector words like 'of'/'in'/'for' inside 2-5 word titles so phrases stay intact
+  return words.slice(0, 5).join(' ').toLowerCase();
 }
 
 function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
@@ -73,19 +74,22 @@ function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
     '';
 
   const h1 = doc.querySelector('h1')?.textContent?.replace(/\s+/g, ' ').trim() || '';
-  const h2s = Array.from(doc.querySelectorAll('h2'))
-    .slice(0, 3)
-    .map((el) => el.textContent?.replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
-  const firstPara =
-    Array.from(doc.querySelectorAll('p'))
-      .map((p) => p.textContent?.replace(/\s+/g, ' ').trim() || '')
-      .find((t) => t.length >= 45 && t.length <= 400) || '';
+  const noiseRegex = /^(menu|search|close|skip to|navigation|cookie|login|sign in|home)$/i;
+  const headings = Array.from(doc.querySelectorAll('h2, h3'))
+    .map((el) => el.textContent?.replace(/\s+/g, ' ').trim() || '')
+    .filter((t) => t.length >= 4 && t.length <= 75 && !noiseRegex.test(t))
+    .filter((t, idx, arr) => arr.indexOf(t) === idx)
+    .slice(0, 5);
+
+  const paras = Array.from(doc.querySelectorAll('p'))
+    .map((p) => p.textContent?.replace(/\s+/g, ' ').trim() || '')
+    .filter((t) => t.length >= 45 && t.length <= 360 && !/cookie|privacy policy|javascript/i.test(t))
+    .slice(0, 3);
 
   const contextParts = [
     h1 ? `H1: ${h1}` : '',
-    h2s.length ? `Sections: ${h2s.join(' | ')}` : '',
-    firstPara && firstPara !== ogDesc.trim() ? `Excerpt: ${firstPara}` : '',
+    headings.length ? `Sections: ${headings.join(' | ')}` : '',
+    ...paras.filter((p) => p !== ogDesc.trim()).slice(0, 2).map((p) => `Excerpt: ${p}`),
   ].filter(Boolean);
 
   if (ogTitle.trim() || ogDesc.trim() || contextParts.length) {
@@ -93,8 +97,9 @@ function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
     return {
       url: normalized,
       title: fetchedTitle,
-      description: (ogDesc || firstPara).trim(),
+      description: (ogDesc || paras[0] || '').trim(),
       pageContext: contextParts.join('\n'),
+      headings,
       keyword: extractKeywordSuggestion(fetchedTitle, normalized),
       source: 'live',
     };
@@ -163,6 +168,27 @@ async function fetchFromCodeTabs(normalized, brand, slugTitle) {
   }
 }
 
+async function fetchWikiSummary(titleCandidate = '') {
+  const clean = titleCandidate.split(/[|\-—:]/)[0]?.trim();
+  if (!clean || clean.length < 3 || clean.split(/\s+/).length > 6) return '';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const res = await fetch(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(clean)}`,
+      { signal: controller.signal }
+    );
+    if (!res.ok) return '';
+    const data = await res.json();
+    if (data?.type === 'disambiguation' || !data?.extract) return '';
+    return data.extract.slice(0, 420).trim();
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchUrlMetadata(rawUrl) {
   const normalized = normalizeUrl(rawUrl);
   if (!isValidHttpUrl(normalized)) {
@@ -173,21 +199,34 @@ export async function fetchUrlMetadata(rawUrl) {
   const brand = extractBrandFromUrl(normalized);
   const slugTitle = humanizeSlug(parsedUrl.pathname);
 
+  let result;
   try {
-    return await Promise.any([
+    result = await Promise.any([
       fetchFromAllOrigins(normalized, brand, slugTitle),
       fetchFromMicrolink(normalized, brand, slugTitle),
       fetchFromCodeTabs(normalized, brand, slugTitle),
     ]);
   } catch {
     const fallbackTitle = slugTitle ? `${slugTitle} — ${brand}` : brand;
-    return {
+    result = {
       url: normalized,
       title: fallbackTitle,
       description: '',
       pageContext: '',
+      headings: [],
       keyword: slugTitle ? slugTitle.toLowerCase() : '',
       source: 'slug',
     };
   }
+
+  if (!result.pageContext || result.pageContext.length < 90) {
+    const wikiExtract = await fetchWikiSummary(result.title || brand);
+    if (wikiExtract) {
+      result.pageContext = [result.pageContext, `Verified Summary: ${wikiExtract}`]
+        .filter(Boolean)
+        .join('\n');
+    }
+  }
+
+  return result;
 }

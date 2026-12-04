@@ -84,7 +84,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
   const hasGeminiKey = Boolean(geminiSettings.enabled && geminiSettings.apiKey);
 
-  // Instant browser-side fallback package (also computes all 3 angles upfront)
+  // Instant browser-side package (also computes all 3 angles upfront using fetched page context)
   const basePackage = useMemo(() => {
     if (!title.trim() && !rawDraft.trim() && !url.trim()) return null;
     return optimizePublishPackage({
@@ -92,9 +92,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       rawDraft,
       keyword,
       url,
+      pageContext: fetchedPageContext,
       postStyle,
     });
-  }, [title, rawDraft, keyword, url, postStyle]);
+  }, [title, rawDraft, keyword, url, fetchedPageContext, postStyle]);
 
   // Active values (Gemini result takes priority when present, else browser engine)
   const activeSeoTitle = editedSeoTitle || geminiResult?.seoTitle || basePackage?.seoTitle || '';

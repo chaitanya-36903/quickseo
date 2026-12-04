@@ -117,14 +117,14 @@ function setStoredWorkingModel(model) {
   }
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 24000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (err) {
     if (err?.name === 'AbortError') {
-      throw new Error('Gemini request timed out after 12s');
+      throw new Error(`Gemini request timed out after ${Math.round(timeoutMs / 1000)}s`);
     }
     throw err;
   } finally {
@@ -135,7 +135,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
 async function tryGenerateWithModel(
   apiKey,
   model,
-  { systemInstruction, prompt, responseSchema, expectJson, timeoutMs = 12000 }
+  { systemInstruction, prompt, responseSchema, expectJson, timeoutMs = 24000 }
 ) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
     apiKey.trim()
@@ -143,7 +143,7 @@ async function tryGenerateWithModel(
 
   const baseGenConfig = {
     temperature: 0.3,
-    maxOutputTokens: expectJson ? 2200 : 128,
+    maxOutputTokens: expectJson ? 1800 : 64,
     thinkingConfig: { thinkingBudget: 0 },
     ...(expectJson ? { responseMimeType: 'application/json' } : {}),
     ...(expectJson && responseSchema ? { responseSchema } : {}),
@@ -171,7 +171,7 @@ async function tryGenerateWithModel(
     if (/thinking|schema|responseSchema/i.test(errText)) {
       const strippedConfig = {
         temperature: 0.3,
-        maxOutputTokens: expectJson ? 2200 : 128,
+        maxOutputTokens: expectJson ? 1800 : 64,
         ...(expectJson ? { responseMimeType: 'application/json' } : {}),
         ...(expectJson && responseSchema && !/schema|responseSchema/i.test(errText)
           ? { responseSchema }
@@ -259,6 +259,7 @@ export async function testGeminiApiKey(apiKey) {
   await callGemini(cleanKey, {
     prompt: 'Reply with the single word: OK',
     expectJson: false,
+    timeoutMs: 8000,
   });
   return cachedWorkingModel || 'gemini-3.8-flash';
 }
