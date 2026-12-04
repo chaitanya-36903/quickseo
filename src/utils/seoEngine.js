@@ -279,6 +279,7 @@ export function autoFixTitleMeta({ title = '', meta = '', keyword = '' }) {
   let nextTitle = title
     .replace(/\s+/g, ' ')
     .replace(/^(home\s*[-|:]\s*|welcome to\s+)/i, '')
+    .replace(/[.!?]+$/, '')
     .trim();
 
   // Ensure keyword is included & near front without duplicating overlapping phrases
@@ -324,12 +325,14 @@ export function autoFixTitleMeta({ title = '', meta = '', keyword = '' }) {
   } else if (wordCountMeta <= 7) {
     const cleanPhrase = nextMeta.replace(/[.!?]+$/, '');
     const titleParts = nextTitle.split(/\s*[|\-—:]\s*/).filter(Boolean);
-    const nonKwPart = titleParts.find((p) => !hasKeywordOverlap(p, kw));
-    const subject = nonKwPart || (kw ? toTitleCase(kw) : 'Our page');
+    const nonKwPart = titleParts.find(
+      (p) => !hasKeywordOverlap(p, kw) && !/^(official site|official portal|official overview|home|page|welcome)$/i.test(p)
+    );
+    const subject = nonKwPart || (kw ? toTitleCase(kw) : 'Discover more');
     nextMeta =
       kw && !hasKeywordOverlap(subject, kw)
         ? `${subject} for ${kw}: ${lowercaseFirst(cleanPhrase)} with clear overview details and official resources.`
-        : `${toTitleCase(kw || subject)}: ${lowercaseFirst(cleanPhrase)} — clear details and direct access on the official page.`;
+        : `${capitalizeFirst(cleanPhrase)} — verified details, key highlights, and direct information on the page.`;
   } else if (
     kw &&
     !/^[A-Z]{2,}/.test(nextMeta) &&
@@ -418,7 +421,7 @@ function trimCleanlyToSentenceOrWord(text, maxChars, maxPx = DESKTOP_META_MAX_PX
 
   const trimmed = slice
     .replace(/[,;:\-–—]+$/, '')
-    .replace(/\s+(?:in|on|at|to|for|of|with|by|from|and|or|but|as|the|a|an)$/i, '')
+    .replace(/(?:\s+(?:in|on|at|to|for|of|with|by|from|and|or|but|as|the|a|an|out|into|over|under|through|than|like|using|called|such|about|between|without))+$/i, '')
     .trim();
   const finalStr = /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
   if (fits(finalStr)) return finalStr;
@@ -431,7 +434,7 @@ function trimCleanlyToSentenceOrWord(text, maxChars, maxPx = DESKTOP_META_MAX_PX
 function splitIntoSentences(text) {
   // Protect common abbreviations before splitting
   const protectedText = text
-    .replace(/\b(e\.g|i\.e|etc|vs|Dr|Mr|Mrs|Ms|Prof|Inc|Ltd|St)\./gi, '$1__DOT__')
+    .replace(/\b(e\.g|i\.e|etc|vs|Dr|Mr|Mrs|Ms|Prof|Inc|Ltd|St|approx|c)\./gi, '$1__DOT__')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -439,6 +442,71 @@ function splitIntoSentences(text) {
   return rawSentences
     .map((s) => s.replace(/__DOT__/g, '.').trim())
     .filter(Boolean);
+}
+
+function parseStructuredDraft(rawText = '') {
+  let cleanRaw = rawText.replace(/\r/g, '');
+  for (let pass = 0; pass < 3; pass++) {
+    cleanRaw = cleanRaw
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, ' $1 ');
+  }
+  const lines = cleanRaw.replace(/!\[\]|\[\]/g, '').split('\n');
+  const sections = [];
+  const proseParagraphs = [];
+  const bulletFacts = [];
+  let activeSection = null;
+  let explicitH1 = '';
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const h1Match = line.match(/^#\s+(.+)/);
+    if (h1Match) {
+      const h1Text = h1Match[1].trim();
+      if (!explicitH1) explicitH1 = h1Text;
+      continue;
+    }
+
+    const hSubMatch = line.match(/^#{2,3}\s+(.+)/);
+    if (hSubMatch) {
+      const level = line.startsWith('### ') ? 'h3' : 'h2';
+      const secText = hSubMatch[1].trim();
+      activeSection = { level, heading: secText, paragraphs: [], bullets: [] };
+      sections.push(activeSection);
+      continue;
+    }
+
+    const bulletMatch = line.match(/^(?:[-*•]|\d+\.)\s+(.+)/);
+    if (bulletMatch) {
+      const cleanBullet = bulletMatch[1].trim();
+      if (cleanBullet.length >= 4) {
+        bulletFacts.push(cleanBullet);
+        if (activeSection) {
+          activeSection.bullets.push(cleanBullet);
+        }
+      }
+      continue;
+    }
+
+    proseParagraphs.push(line);
+    if (activeSection) {
+      activeSection.paragraphs.push(line);
+    }
+  }
+
+  const normalizedProse = proseParagraphs
+    .map((p) => (/[.!?]$/.test(p) ? p : `${p}.`))
+    .join(' ');
+  const proseSentences = splitIntoSentences(normalizedProse);
+  return {
+    explicitH1,
+    sections,
+    proseParagraphs,
+    proseSentences,
+    bulletFacts: [...new Set(bulletFacts)],
+  };
 }
 
 function extractHeadingFromSentence(sentence, fallbackIndex) {
@@ -462,6 +530,29 @@ function extractHeadingFromSentence(sentence, fallbackIndex) {
     return toTitleCase(slice);
   }
   return `Key Point ${fallbackIndex}`;
+}
+
+function splitLongParagraph(text) {
+  const sentences = splitIntoSentences(text);
+  if (sentences.length <= 2 && text.split(/\s+/).length <= 60) {
+    return [text];
+  }
+  const out = [];
+  let current = [];
+  let currentWords = 0;
+  for (const sentence of sentences) {
+    const sWords = sentence.split(/\s+/).length;
+    if (current.length >= 2 || (current.length >= 1 && currentWords + sWords > 58)) {
+      out.push(current.join(' '));
+      current = [sentence];
+      currentWords = sWords;
+    } else {
+      current.push(sentence);
+      currentWords += sWords;
+    }
+  }
+  if (current.length) out.push(current.join(' '));
+  return out;
 }
 
 export function formatMessyDraft(rawText = '', keyword = '', pageContext = '') {
@@ -499,101 +590,136 @@ export function formatMessyDraft(rawText = '', keyword = '', pageContext = '') {
     };
   }
 
-  // Split existing newlines, then break up any huge blocks into 2-3 sentence paragraphs
-  const rawLines = input
-    .split(/\n+/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const parsed = parseStructuredDraft(input);
+  let blocks = [];
 
-  let candidateH1 = '';
-  const bodyLines = [...rawLines];
+  if (parsed.sections.length > 0 || parsed.bulletFacts.length > 0) {
+    // Rich structured draft (extracted from website headings/facts or user markdown)
+    const firstSectionIdx = input.search(/^#{2,3}\s+/m);
+    const introRaw = (firstSectionIdx > 0 ? input.slice(0, firstSectionIdx) : '')
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^#\s+/.test(l) && !/^(?:[-*•]|\d+\.)\s+/.test(l))
+      .join(' ')
+      .trim();
 
-  // Check if first line is already a short title
-  if (bodyLines.length > 1 && bodyLines[0].split(/\s+/).length <= 12 && !/[.!?]$/.test(bodyLines[0])) {
-    candidateH1 = bodyLines.shift().replace(/^#+\s*/, '').trim();
-  }
-
-  // Break body lines into concise paragraphs (max ~55 words or 2-3 sentences)
-  const paragraphs = [];
-  for (const line of bodyLines) {
-    const cleanLine = line.replace(/^#+\s*/, '').trim();
-    const sentences = splitIntoSentences(cleanLine);
-    if (sentences.length <= 2 && cleanLine.split(/\s+/).length <= 60) {
-      paragraphs.push(cleanLine);
-      continue;
+    let h1Text = parsed.explicitH1;
+    if (!h1Text) {
+      h1Text = cleanKw
+        ? toTitleCase(cleanKw)
+        : extractHeadingFromSentence(parsed.proseSentences[0] || 'Page Overview', 1);
+    } else if (cleanKw && !hasKeywordOverlap(h1Text, cleanKw)) {
+      h1Text = `${h1Text} — ${toTitleCase(cleanKw)}`;
     }
-    let current = [];
-    let currentWords = 0;
-    for (const sentence of sentences) {
-      const sWords = sentence.split(/\s+/).length;
-      if (current.length >= 2 || (current.length >= 1 && currentWords + sWords > 58)) {
-        paragraphs.push(current.join(' '));
-        current = [sentence];
-        currentWords = sWords;
-      } else {
-        current.push(sentence);
-        currentWords += sWords;
+
+    blocks.push({ type: 'h1', text: h1Text });
+
+    if (introRaw) {
+      for (const p of splitLongParagraph(introRaw)) {
+        blocks.push({ type: 'p', text: p });
+      }
+    } else if (parsed.sections.length === 0 && parsed.proseParagraphs.length) {
+      for (const line of parsed.proseParagraphs) {
+        for (const p of splitLongParagraph(line)) {
+          blocks.push({ type: 'p', text: p });
+        }
       }
     }
-    if (current.length) {
-      paragraphs.push(current.join(' '));
-    }
-  }
 
-  // Synthesize H1 cleanly without generic filler
-  if (!candidateH1) {
-    if (cleanKw) {
-      candidateH1 = toTitleCase(cleanKw);
-    } else {
-      candidateH1 = extractHeadingFromSentence(paragraphs[0] || 'Page Overview', 1);
-    }
-  } else if (cleanKw && !hasKeywordOverlap(candidateH1, cleanKw)) {
-    candidateH1 = `${candidateH1} — ${toTitleCase(cleanKw)}`;
-  }
-
-  // Build structured blocks (H1, intro P, H2 sections, H3 sub-sections)
-  const blocks = [{ type: 'h1', text: candidateH1 }];
-
-  if (paragraphs.length <= 1) {
-    if (paragraphs[0]) blocks.push({ type: 'p', text: paragraphs[0] });
-    if (extractedSections.length > 0) {
-      extractedSections.forEach((sec) => {
-        blocks.push({ type: 'h2', text: sec });
+    // Add structured sections from website content
+    if (parsed.sections.length > 0) {
+      for (const sec of parsed.sections.slice(0, 6)) {
+        blocks.push({ type: sec.level || 'h2', text: sec.heading });
+        for (const para of sec.paragraphs.slice(0, 2)) {
+          for (const p of splitLongParagraph(para)) {
+            blocks.push({ type: 'p', text: p });
+          }
+        }
+        if (sec.bullets.length > 0) {
+          const highlightsText = sec.bullets
+            .slice(0, 5)
+            .map((b) => b.replace(/\.$/, ''))
+            .join(' • ');
+          blocks.push({ type: 'p', text: highlightsText });
+        }
+      }
+    } else if (parsed.bulletFacts.length > 0) {
+      blocks.push({ type: 'h2', text: cleanKw ? `Key Highlights on ${toTitleCase(cleanKw)}` : 'Key Highlights' });
+      blocks.push({
+        type: 'p',
+        text: parsed.bulletFacts.slice(0, 5).map((b) => b.replace(/\.$/, '')).join(' • '),
       });
-    } else if (cleanKw) {
-      blocks.push({ type: 'h2', text: `About ${toTitleCase(cleanKw)}` });
-      blocks.push({ type: 'h3', text: 'Key Focus & Offerings' });
-      blocks.push({ type: 'h2', text: 'Official Resources & Next Steps' });
     }
   } else {
-    // Keep first paragraph as intro directly under H1
-    blocks.push({ type: 'p', text: paragraphs[0] });
+    // Plain prose draft fallback
+    const rawLines = input
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
 
-    const remaining = paragraphs.slice(1);
-    let h2Index = 1;
-    let sinceLastH2 = 0;
+    let candidateH1 = '';
+    const bodyLines = [...rawLines];
 
-    for (let i = 0; i < remaining.length; i++) {
-      const para = remaining[i];
-      const startsWithCue = /^(first|second|third|next|finally|lastly|why|how|what|when|tips|steps|benefits|common mistakes|in summary|conclusion)/i.test(
-        para
-      );
-      const isLastShort = i === remaining.length - 1 && remaining.length >= 3;
+    if (bodyLines.length > 1 && bodyLines[0].split(/\s+/).length <= 12 && !/[.!?]$/.test(bodyLines[0])) {
+      candidateH1 = bodyLines.shift().replace(/^#+\s*/, '').trim();
+    }
 
-      if (i === 0 || sinceLastH2 >= 2 || (startsWithCue && sinceLastH2 >= 1)) {
-        let headingText = extractedSections[h2Index - 1] || extractHeadingFromSentence(para, h2Index);
-        if (isLastShort && !extractedSections[h2Index - 1]) {
-          headingText = cleanKw ? `Key Highlights on ${toTitleCase(cleanKw)}` : 'Key Highlights';
-        }
-        blocks.push({ type: 'h2', text: headingText });
-        h2Index++;
-        sinceLastH2 = 0;
-      } else if (sinceLastH2 === 1 && remaining.length >= 4 && para.split(/\s+/).length >= 22) {
-        blocks.push({ type: 'h3', text: extractHeadingFromSentence(para, h2Index) });
+    const paragraphs = [];
+    for (const line of bodyLines) {
+      const cleanLine = line.replace(/^#+\s*/, '').trim();
+      paragraphs.push(...splitLongParagraph(cleanLine));
+    }
+
+    if (!candidateH1) {
+      candidateH1 = cleanKw
+        ? toTitleCase(cleanKw)
+        : extractHeadingFromSentence(paragraphs[0] || 'Page Overview', 1);
+    } else if (cleanKw && !hasKeywordOverlap(candidateH1, cleanKw)) {
+      candidateH1 = `${candidateH1} — ${toTitleCase(cleanKw)}`;
+    }
+
+    blocks.push({ type: 'h1', text: candidateH1 });
+
+    if (paragraphs.length <= 1) {
+      if (paragraphs[0]) blocks.push({ type: 'p', text: paragraphs[0] });
+      if (extractedSections.length > 0) {
+        extractedSections.forEach((sec) => {
+          blocks.push({ type: 'h2', text: sec });
+        });
+      } else if (cleanKw) {
+        blocks.push({ type: 'h2', text: `About ${toTitleCase(cleanKw)}` });
+        blocks.push({ type: 'h3', text: 'Key Focus & Offerings' });
+        blocks.push({ type: 'h2', text: 'Official Resources & Next Steps' });
       }
+    } else {
+      blocks.push({ type: 'p', text: paragraphs[0] });
 
-      blocks.push({ type: 'p', text: para });
-      sinceLastH2++;
+      const remaining = paragraphs.slice(1);
+      let h2Index = 1;
+      let sinceLastH2 = 0;
+
+      for (let i = 0; i < remaining.length; i++) {
+        const para = remaining[i];
+        const startsWithCue = /^(first|second|third|next|finally|lastly|why|how|what|when|tips|steps|benefits|common mistakes|in summary|conclusion)/i.test(
+          para
+        );
+        const isLastShort = i === remaining.length - 1 && remaining.length >= 3;
+
+        if (i === 0 || sinceLastH2 >= 2 || (startsWithCue && sinceLastH2 >= 1)) {
+          let headingText = extractedSections[h2Index - 1] || extractHeadingFromSentence(para, h2Index);
+          if (isLastShort && !extractedSections[h2Index - 1]) {
+            headingText = cleanKw ? `Key Highlights on ${toTitleCase(cleanKw)}` : 'Key Highlights';
+          }
+          blocks.push({ type: 'h2', text: headingText });
+          h2Index++;
+          sinceLastH2 = 0;
+        } else if (sinceLastH2 === 1 && remaining.length >= 4 && para.split(/\s+/).length >= 22) {
+          blocks.push({ type: 'h3', text: extractHeadingFromSentence(para, h2Index) });
+        }
+
+        blocks.push({ type: 'p', text: para });
+        sinceLastH2++;
+      }
     }
   }
 
@@ -1532,12 +1658,24 @@ function parseContextSignals(pageContext = '') {
   const secMatch = pageContext.match(/Sections:\s*([^\n]+)/i);
   const wikiMatch = pageContext.match(/Verified Summary:\s*([^\n]+)/i);
   const excerptMatch = pageContext.match(/Excerpt:\s*([^\n]+)/i);
+  const factsMatch = pageContext.match(/Key Facts:\s*([^\n]+)/i);
+  const extractedFaqs = [];
+  for (const line of pageContext.split('\n')) {
+    const m = line.match(/^FAQ:\s*(.+?)\s*=>\s*(.+)$/i);
+    if (m) {
+      extractedFaqs.push({ q: m[1].trim(), a: m[2].trim() });
+    }
+  }
   return {
     sections: secMatch
-      ? secMatch[1].split('|').map((s) => s.trim()).filter(Boolean).slice(0, 4)
+      ? secMatch[1].split('|').map((s) => s.trim()).filter(Boolean).slice(0, 6)
       : [],
     wikiSummary: wikiMatch ? wikiMatch[1].trim() : '',
     excerpt: excerptMatch ? excerptMatch[1].trim() : '',
+    keyFacts: factsMatch
+      ? factsMatch[1].split('|').map((s) => s.trim()).filter(Boolean).slice(0, 6)
+      : [],
+    extractedFaqs: extractedFaqs.slice(0, 4),
   };
 }
 
@@ -1549,6 +1687,7 @@ export function generateFaqsFromDraft({
   pageContext = '',
 }) {
   const cleanDraft = rawDraft.trim();
+  const parsedDraft = parseStructuredDraft(cleanDraft);
   const brand = capitalizeFirst(extractBrandLabel(url, title));
   const rawTopic = keyword.trim() || title.split(/[|\-—:]/)[0]?.trim() || brand;
   const entityName =
@@ -1556,11 +1695,24 @@ export function generateFaqsFromDraft({
       ? brand
       : toTitleCase(rawTopic);
 
-  const sentences = splitIntoSentences(cleanDraft);
+  const sentences = parsedDraft.proseSentences;
   const ctx = parseContextSignals(pageContext);
+  const allSections = [
+    ...new Set([
+      ...parsedDraft.sections
+        .map((s) => s.heading)
+        .filter((h) => !/^(overview|key facts)$/i.test(h)),
+      ...ctx.sections,
+    ]),
+  ];
   const allText = `${title} ${keyword} ${cleanDraft} ${pageContext} ${url}`;
   const domain = detectDomainProfile(allText);
   const cleanUrl = url.trim() || 'the official website';
+
+  // If the page already includes structured FAQPage data, start with those authentic Q&As
+  if (ctx.extractedFaqs.length >= 3) {
+    return ctx.extractedFaqs.slice(0, 4);
+  }
 
   // Q1: Core factual summary
   const overviewAnswer =
@@ -1569,53 +1721,86 @@ export function generateFaqsFromDraft({
     ctx.excerpt ||
     `${entityName} focuses on ${rawTopic}—visit the official page for complete details.`;
 
-  // Q2: Domain-authentic question grounded in real sections/sentences/context
+  // Q2: Grounded in real extracted sections / bullets / facts from the website
   let q2 = `What does ${entityName} offer?`;
   let a2 = '';
 
+  const substantiveSection = parsedDraft.sections.find(
+    (s) =>
+      !/^(overview|key facts)$/i.test(s.heading) &&
+      (s.paragraphs.length > 0 || s.bullets.length > 0)
+  );
+  const factLine =
+    parsedDraft.bulletFacts.length >= 2
+      ? `${parsedDraft.bulletFacts.slice(0, 3).map((b) => b.replace(/\.$/, '')).join('; ')}.`
+      : '';
   const extraSentence = sentences[2] || sentences[1] || ctx.excerpt || ctx.wikiSummary;
-  if (domain.id === 'institution') {
-    q2 = `What academic and research areas does ${entityName} focus on?`;
-    a2 = ctx.sections.length
-      ? `${entityName} highlights key areas including ${ctx.sections.slice(0, 3).join(', ')}. ${extraSentence || ''}`.trim()
-      : extraSentence ||
-        `${entityName} centers on ${rawTopic}, with official departments, programs, and admissions details published on its website.`;
+
+  if (substantiveSection) {
+    const secBody =
+      substantiveSection.paragraphs[0] ||
+      substantiveSection.bullets.slice(0, 3).map((b) => b.replace(/\.$/, '')).join('; ') + '.';
+    q2 = `What does ${entityName} cover under ${substantiveSection.heading}?`;
+    a2 = secBody;
+  } else if (domain.id === 'institution') {
+    q2 = `What academic focus and key details stand out for ${entityName}?`;
+    const parts = [
+      allSections.length ? `${entityName} covers ${allSections.slice(0, 3).join(', ')}.` : '',
+      factLine,
+      !allSections.length && !factLine ? extraSentence : '',
+    ].filter(Boolean);
+    a2 =
+      parts.join(' ') ||
+      `${entityName} centers on ${rawTopic}, with official departments, programs, and admissions details published on its website.`;
   } else if (domain.id === 'food') {
     q2 = `What specialties is ${entityName} known for?`;
-    a2 = extraSentence || (cleanDraft ? `${entityName} highlights ${cleanDraft}.` : `${entityName} focuses on fresh ${rawTopic}.`);
+    a2 = factLine || extraSentence || `${entityName} focuses on fresh ${rawTopic}.`;
   } else if (domain.id === 'localService') {
     q2 = `What services are available at ${entityName}?`;
-    a2 = extraSentence || (cleanDraft ? `${entityName} provides ${cleanDraft}.` : `${entityName} offers ${rawTopic} services.`);
+    a2 = factLine || extraSentence || `${entityName} offers ${rawTopic} services.`;
   } else if (domain.id === 'software') {
-    q2 = `What can you do with ${entityName}?`;
-    a2 = extraSentence || `${entityName} provides ${rawTopic} capabilities designed around a straightforward workflow.`;
+    q2 = `What key features and capabilities does ${entityName} provide?`;
+    a2 =
+      [allSections.length ? `Key areas include ${allSections.slice(0, 3).join(', ')}.` : '', factLine, extraSentence]
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' ') || `${entityName} provides ${rawTopic} capabilities designed around a straightforward workflow.`;
   } else {
-    q2 = `What key details are covered on ${entityName}?`;
-    a2 = ctx.sections.length
-      ? `The page covers ${ctx.sections.slice(0, 3).join(', ')}. ${extraSentence || ''}`.trim()
-      : extraSentence || `${entityName} highlights ${rawTopic} with practical details for visitors.`;
+    q2 = `What key details are highlighted on ${entityName}?`;
+    a2 =
+      [allSections.length ? `The page highlights ${allSections.slice(0, 3).join(', ')}.` : '', factLine, extraSentence]
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' ') || `${entityName} highlights ${rawTopic} with practical details for visitors.`;
   }
 
-  // Q3: Official source / next steps (never generic "getting started takes minutes")
-  const sectionsHint = ctx.sections.length
-    ? ` (including ${ctx.sections.slice(0, 2).join(' and ')})`
+  // Q3: Key facts or Official verification source
+  const sectionsHint = allSections.length
+    ? ` (including ${allSections.slice(0, 2).join(' and ')})`
     : '';
   const q3 =
     domain.id === 'institution'
       ? `Where can I find official admissions, research, and campus details for ${entityName}?`
-      : `Where can I verify official details and updates for ${entityName}?`;
-  const a3 = `All verified information${sectionsHint} is available directly on ${cleanUrl}.`;
+      : `Where can I explore full details and updates for ${entityName}?`;
+  const a3 = `Verified details${sectionsHint} are published directly on ${cleanUrl}.`;
 
   const faqs = [
+    ...ctx.extractedFaqs,
     { q: `What is ${entityName} known for?`, a: overviewAnswer },
     { q: q2, a: a2 },
     { q: q3, a: a3 },
   ];
 
-  if (sentences.length >= 4) {
+  // Add a 4th distinct FAQ if we have additional facts or sentences not already used
+  if (parsedDraft.bulletFacts.length >= 2 && !factLine && substantiveSection) {
     faqs.push({
-      q: `Who is ${entityName} best suited for?`,
-      a: sentences.slice(1, 3).join(' '),
+      q: `What are the key facts about ${entityName}?`,
+      a: parsedDraft.bulletFacts.slice(0, 4).map((b) => b.replace(/\.$/, '')).join(' • ') + '.',
+    });
+  } else if (sentences.length >= 3 && !a2.includes(sentences[sentences.length - 1])) {
+    faqs.push({
+      q: `What else does ${entityName} highlight?`,
+      a: sentences.slice(2, 4).join(' '),
     });
   }
 
@@ -1643,7 +1828,7 @@ function extractBrandLabel(url = '', title = '') {
 const DOMAIN_PROFILES = [
   {
     id: 'institution',
-    keywords: /\b(institute|university|college|academy|research|laboratory|labs|campus|iisc|iit|nit|mit|faculty|admissions|fellowship|foundation|nonprofit|museum|library|hospital|ac\.in|edu)\b/i,
+    keywords: /\b(institute|university|college|academy|research university|laboratory|campus|iisc|iit|nit|faculty|admissions|fellowship|museum|hospital|ac\.in|\.edu)\b/i,
     noun: 'institution',
     audience: 'students, researchers, and academics',
     painPoint: 'scattered third-party summaries',
@@ -1688,7 +1873,7 @@ const DOMAIN_PROFILES = [
   },
   {
     id: 'localService',
-    keywords: /\b(salon|hair|dental|clinic|doctor|dentist|plumber|plumbing|repair|auto|fitness|yoga|gym|spa|cleaning|service|booking|appointment|clinic|local|city)\b/i,
+    keywords: /\b(salon|hair|dental|clinic|doctor|dentist|plumber|plumbing|repair|auto|fitness|yoga|gym|spa|cleaning|service|booking|appointment|local|city)\b/i,
     noun: 'local team',
     audience: 'local customers',
     painPoint: 'hidden pricing and slow responses',
@@ -1703,12 +1888,12 @@ const DOMAIN_PROFILES = [
   },
   {
     id: 'software',
-    keywords: /\b(app|tool|software|ai|seo|saas|platform|website|plugin|api|automation|code|developer|dashboard|analytics|marketing|productivity|template)\b/i,
+    keywords: /\b(app|apps|tool|tools|software|ai|seo|saas|platform|website|plugin|api|sdk|automation|code|markup|components|developer|developers|framework|react|ui|user interfaces|dashboard|analytics|marketing|productivity|template)\b/i,
     noun: 'tool',
-    audience: 'creators, founders, and small teams',
+    audience: 'creators, developers, and teams',
     painPoint: 'bloated tools that take hours just to set up',
     actionVerb: 'use',
-    hashtags: ['#Productivity', '#Tools', '#SmallBusiness'],
+    hashtags: ['#Productivity', '#Tech', '#Tools'],
     waInvite: 'Share this with anyone on your team who wants a faster workflow!',
     points: (topic, brand) => [
       `Gets you straight to working ${topic} results without complex setup`,
@@ -1749,12 +1934,21 @@ const DEFAULT_DOMAIN_PROFILE = {
 };
 
 function detectDomainProfile(combinedText = '') {
+  let bestProfile = DEFAULT_DOMAIN_PROFILE;
+  let bestScore = 0;
+
   for (const profile of DOMAIN_PROFILES) {
-    if (profile.keywords.test(combinedText)) {
-      return profile;
+    const flags = profile.keywords.flags.includes('g')
+      ? profile.keywords.flags
+      : `${profile.keywords.flags}g`;
+    const matches = combinedText.match(new RegExp(profile.keywords.source, flags)) || [];
+    const uniqueScore = new Set(matches.map((m) => m.toLowerCase())).size;
+    if (uniqueScore > bestScore) {
+      bestScore = uniqueScore;
+      bestProfile = profile;
     }
   }
-  return DEFAULT_DOMAIN_PROFILE;
+  return bestProfile;
 }
 
 function extractTraitPoints(allText = '', topic = '', brand = '') {
@@ -1786,38 +1980,55 @@ function extractTraitPoints(allText = '', topic = '', brand = '') {
   return traits;
 }
 
-function extractCustomPoints(cleanBody = '') {
+function extractCustomPoints(cleanBody = '', parsedDraft = null) {
   if (!cleanBody) return [];
-  // Break sentences first, then split comma/bullet lists if sentences are sparse
-  const sentences = splitIntoSentences(cleanBody);
-  const items = [];
+  const parsed = parsedDraft || parseStructuredDraft(cleanBody);
+  const proseItems = [];
+  const kvBulletItems = [];
+  const descriptiveBullets = [];
 
-  for (const s of sentences) {
-    const trimmed = s.replace(/[.!?]+$/, '').trim();
-    if (!trimmed) continue;
-    if (trimmed.includes(',') || trimmed.includes(';') || trimmed.includes('•')) {
-      const parts = trimmed
-        .split(/\s*[,;•|]\s*|\s+and\s+/i)
-        .map((p) => p.trim())
-        .filter((p) => p.split(/\s+/).length >= 2);
-      if (parts.length >= 2) {
-        items.push(...parts);
-        continue;
-      }
-    }
-    if (trimmed.split(/\s+/).length >= 5) {
-      items.push(trimmed);
+  for (const b of parsed.bulletFacts) {
+    const cleanB = b.replace(/[.!?]+$/, '').trim();
+    if (cleanB.length < 8 || cleanB.length > 160) continue;
+    if (/^[A-Za-z][A-Za-z\s]{1,22}:\s+\S/.test(cleanB)) {
+      kvBulletItems.push(cleanB);
+    } else {
+      descriptiveBullets.push(cleanB);
     }
   }
 
-  return [...new Set(items)].map((item) => capitalizeFirst(item));
+  for (const s of parsed.proseSentences) {
+    const trimmed = s.replace(/[.!?]+$/, '').trim();
+    if (!trimmed) continue;
+    if (trimmed.includes('•') || trimmed.includes('|')) {
+      const parts = trimmed
+        .split(/\s*[•|]\s*/)
+        .map((p) => p.trim())
+        .filter((p) => p.split(/\s+/).length >= 3);
+      if (parts.length >= 2) {
+        proseItems.push(...parts);
+        continue;
+      }
+    }
+    const wordLen = trimmed.split(/\s+/).length;
+    if (wordLen >= 5 && trimmed.length <= 185) {
+      proseItems.push(trimmed);
+    } else if (wordLen > 24 && trimmed.length > 185) {
+      proseItems.push(truncateToChars(trimmed, 155).text.replace(/\.\.\.$/, ''));
+    }
+  }
+
+  // Put rich descriptive bullets and narrative prose first, then concise Key: Value facts
+  return [...new Set([...descriptiveBullets, ...proseItems, ...kvBulletItems])].map((item) =>
+    capitalizeFirst(item)
+  );
 }
 
 function cleanSentenceEnd(str = '') {
   return str.replace(/[.!?]+$/, '').trim();
 }
 
-function shortenForMobileBullet(str = '', maxChars = 88) {
+function shortenForMobileBullet(str = '', maxChars = 105) {
   const clean = cleanSentenceEnd(str);
   if (clean.length <= maxChars) return clean;
   return truncateToChars(clean, maxChars).text.replace(/\.\.\.$/, '');
@@ -1829,30 +2040,50 @@ export function generateDistributionPack({
   rawDraft = '',
   keyword = '',
   url = '',
+  pageContext = '',
   postStyle = 'viral', // 'viral' | 'tips' | 'story'
   variation = 0,
 }) {
   const cleanUrl = url.trim() || 'https://yoursite.com';
   const fluffChecked = analyzeAiFluff(rawDraft || meta || title);
   const cleanBody = (fluffChecked.cleanedText || rawDraft || '').trim();
-  const sentences = splitIntoSentences(cleanBody);
+  const parsedDraft = parseStructuredDraft(cleanBody);
+  const sentences = parsedDraft.proseSentences;
   const wordCount = cleanBody ? cleanBody.split(/\s+/).filter(Boolean).length : 0;
 
   const topic = keyword.trim() || title.split(/[|\-—:]/)[0]?.trim() || 'this topic';
   const topicTitle = toTitleCase(topic);
   const brand = extractBrandLabel(url, title);
-  const allContextText = `${title} ${keyword} ${cleanBody} ${url}`;
+  const allContextText = `${title} ${keyword} ${cleanBody} ${pageContext} ${url}`;
   const domain = detectDomainProfile(allContextText);
 
-  const customPoints = extractCustomPoints(cleanBody);
+  const customPoints = extractCustomPoints(cleanBody, parsedDraft);
+  const ctx = parseContextSignals(pageContext);
+  const sectionCandidates = [...parsedDraft.sections.map((s) => s.heading), ...ctx.sections]
+    .filter((s) => !/^(overview|key facts)$/i.test(s));
   const traitPoints = extractTraitPoints(allContextText, topic, brand);
   const domainPoints = domain.points(topic, brand);
 
-  // Build up to 4 unique high-signal points prioritizing user's words
+  // Build up to 5 unique high-signal points prioritizing extracted website facts/prose
+  const hasRichDraft = sentences.length >= 2 || parsedDraft.bulletFacts.length >= 2 || wordCount >= 22;
+  const s0Norm = cleanSentenceEnd(sentences[0] || '').toLowerCase();
+  const s1Norm = cleanSentenceEnd(sentences[1] || '').toLowerCase();
+
   const allPoints = [];
-  for (const candidate of [...customPoints, ...traitPoints, ...domainPoints]) {
+  const candidates = [
+    ...customPoints.filter((p) => {
+      const pLow = p.toLowerCase();
+      return !hasRichDraft || (pLow !== s0Norm && (!leadShouldIncludeS1(sentences) || pLow !== s1Norm));
+    }),
+    ...sectionCandidates,
+    ...customPoints,
+    ...traitPoints,
+    ...domainPoints,
+  ];
+
+  for (const candidate of candidates) {
     const cleanCand = cleanSentenceEnd(candidate);
-    if (!cleanCand) continue;
+    if (!cleanCand || cleanCand.length < 5) continue;
     const norm = cleanCand.toLowerCase();
     const alreadyExists = allPoints.some(
       (existing) => existing.toLowerCase() === norm || existing.toLowerCase().includes(norm)
@@ -1860,21 +2091,29 @@ export function generateDistributionPack({
     if (!alreadyExists) {
       allPoints.push(cleanCand);
     }
-    if (allPoints.length >= 4) break;
+    if (allPoints.length >= 5) break;
   }
 
-  const hasRichDraft = sentences.length >= 2 && wordCount >= 18;
   const shortPitch =
     wordCount > 0 && wordCount <= 10 ? cleanSentenceEnd(cleanBody) : '';
 
   const v = variation % 3;
 
-  // Separate opener context from bullets so LinkedIn never duplicates sentence #1
-  const leadContext = hasRichDraft ? capitalizeFirst(cleanSentenceEnd(sentences[0])) + '.' : '';
-  const bulletPool = hasRichDraft
-    ? allPoints.filter((p) => p.toLowerCase() !== cleanSentenceEnd(sentences[0]).toLowerCase())
-    : allPoints;
+  // Lead context summarizes 1-2 real prose sentences directly from the website without repeating bullets
+  let leadContext = '';
+  if (hasRichDraft && sentences[0]) {
+    const s0 = capitalizeFirst(cleanSentenceEnd(sentences[0])) + '.';
+    if (s0.length < 125 && sentences[1]) {
+      const s1 = capitalizeFirst(cleanSentenceEnd(sentences[1])) + '.';
+      leadContext = s0.length + s1.length <= 245 ? `${s0} ${s1}` : s0;
+    } else {
+      leadContext = s0;
+    }
+  }
+
+  const bulletPool = allPoints.filter((p) => !leadContext.toLowerCase().includes(p.toLowerCase()));
   const liBullets = (bulletPool.length >= 2 ? bulletPool : allPoints).slice(0, 3);
+  const isNamedEntity = domain.id === 'institution' || hasKeywordOverlap(brand, topic);
 
   // -------------------------------------------------------------------------
   // 1. LinkedIn Post (Scroll-stopping 2-line hook + airy rhythm + contrast/list + comment link)
@@ -1887,52 +2126,83 @@ export function generateDistributionPack({
   let closingQuestion = '';
 
   if (postStyle === 'tips') {
-    const tipHooks = [
-      [
-        `If you want real results with ${topic}, skip the noise.`,
-        `Here are 3 things that actually move the needle 👇`,
-      ],
-      [
-        `Most ${domain.audience} waste hours dealing with ${domain.painPoint}.`,
-        `Use this 3-part checklist before you pick your next ${domain.noun} 👇`,
-      ],
-      [
-        `Want better ${topic} outcomes without overcomplicating your week?`,
-        `Bookmark these 3 practical takeaways from ${brand} 👇`,
-      ],
-    ];
+    const tipHooks = isNamedEntity
+      ? [
+          [
+            `Want the key highlights from ${brand} at a glance?`,
+            `Here are ${liBullets.length} essential points directly from the page 👇`,
+          ],
+          [
+            `Quick breakdown for ${domain.audience}:`,
+            `${liBullets.length} facts and areas worth knowing on ${brand} 👇`,
+          ],
+          [
+            `Saving you a deep dive into ${brand}:`,
+            `Bookmark these ${liBullets.length} core takeaways 👇`,
+          ],
+        ]
+      : [
+          [
+            `If you want real results with ${topic}, skip the noise.`,
+            `Here are ${liBullets.length} things that actually stand out 👇`,
+          ],
+          [
+            `Most ${domain.audience} waste hours dealing with ${domain.painPoint}.`,
+            `Check these ${liBullets.length} points before picking your next ${domain.noun} 👇`,
+          ],
+          [
+            `Want better ${topic} outcomes without overcomplicating your week?`,
+            `Bookmark these ${liBullets.length} practical takeaways from ${brand} 👇`,
+          ],
+        ];
     [hookLine1, hookLine2] = tipHooks[v];
     bodyIntro =
       leadContext ||
       `You don’t need 10 tabs open to get ${topic} right—you just need one reliable standard${shortPitch ? ` (${lowercaseFirst(shortPitch)})` : ''}.`;
-    sectionLabel = `What to focus on:`;
+    sectionLabel = isNamedEntity ? `Core takeaways:` : `What stands out:`;
     formattedBullets = liBullets.map((b, i) => `${i + 1}. ${b}`).join('\n');
-    closingQuestion = `Which of those ${liBullets.length} makes the biggest difference for you right now?`;
+    closingQuestion = `Which of those ${liBullets.length} matters most for what you’re working on right now?`;
   } else if (postStyle === 'story') {
-    const storyHooks = [
-      [
-        `I used to spend way too long dealing with ${domain.painPoint}.`,
-        `Here’s what clicked once I looked closely at ${brand} 👇`,
-      ],
-      [
-        `Getting ${topic} right shouldn’t feel like trial and error.`,
-        `Here’s the honest lesson that changed how I approach it 👇`,
-      ],
-      [
-        `Real talk for ${domain.audience}:`,
-        `The right ${domain.noun} for ${topic} saves more than time—it removes the friction 👇`,
-      ],
-    ];
+    const storyHooks = isNamedEntity
+      ? [
+          [
+            `Spent a few minutes reviewing what ${brand} actually highlights right now.`,
+            `A few specifics stood out more than expected 👇`,
+          ],
+          [
+            `People hear about ${brand} all the time—`,
+            `here’s what the page itself actually emphasizes 👇`,
+          ],
+          [
+            `For ${domain.audience} tracking ${brand}:`,
+            `Here is the clearest summary from the official source 👇`,
+          ],
+        ]
+      : [
+          [
+            `I used to spend way too long dealing with ${domain.painPoint}.`,
+            `Here’s what clicked once I looked closely at ${brand} 👇`,
+          ],
+          [
+            `Getting ${topic} right shouldn’t feel like trial and error.`,
+            `Here’s what stood out from ${brand} 👇`,
+          ],
+          [
+            `Real talk for ${domain.audience}:`,
+            `Finding the right option for ${topic} removes a lot of daily friction 👇`,
+          ],
+        ];
     [hookLine1, hookLine2] = storyHooks[v];
     bodyIntro =
       leadContext ||
       `When you’re juggling deadlines, ${domain.painPoint} slows everything down. Finding a dependable option like ${brand} changes your pace immediately.`;
     sectionLabel = `What stood out right away:`;
     formattedBullets = liBullets.map((b) => `→ ${b}`).join('\n');
-    closingQuestion = `What’s one ${domain.noun} for ${topic} you wish you had found sooner?`;
+    closingQuestion = isNamedEntity
+      ? `Have you spent time exploring ${brand} recently?`
+      : `What’s one ${domain.noun} for ${topic} you wish you had found sooner?`;
   } else {
     // 'viral' — high-contrast hook + crisp shift + scannable bullets
-    const isNamedEntity = domain.id === 'institution' || hasKeywordOverlap(brand, topic);
     const viralHooks = isNamedEntity
       ? [
           [
@@ -1968,12 +2238,12 @@ export function generateDistributionPack({
       (isNamedEntity
         ? `${brand} brings together key updates and official information for ${domain.audience}.`
         : `❌ Average ${topic}: inconsistent, hard to trust.\n✅ ${brand}: built for ${domain.audience} who care about quality.`);
-    sectionLabel = isNamedEntity ? `Key highlights on the page:` : `Why people choose it:`;
+    sectionLabel = isNamedEntity ? `Key highlights:` : `Why people choose it:`;
     formattedBullets = liBullets
       .map((b) => `→ ${b.replace(/^Key sections include\s+/i, '')}`)
       .join('\n');
     closingQuestion = isNamedEntity
-      ? `Have you explored any of these programs or updates from ${brand}?`
+      ? `Have you explored any of these details or updates from ${brand}?`
       : `What’s your go-to ${domain.noun} for ${topic} right now? Drop it in the comments 👇`;
   }
 
@@ -1986,50 +2256,67 @@ export function generateDistributionPack({
   const linkedInFirstComment = `Here’s the link to ${brand}: ${cleanUrl}\n\n${hashtags}`;
 
   // -------------------------------------------------------------------------
-  // 2. WhatsApp Forward (Warm, human, ultra-scannable for groups & Status)
+  // 2. WhatsApp Forward (Warm, human, grounded summary + concrete bullets)
   // -------------------------------------------------------------------------
-  const waHeaders = [
-    `📌 *${topicTitle} — Worth Saving (${brand})*`,
-    `👋 *Quick ${topicTitle} Recommendation: ${brand}*`,
-    `✨ *Helpful Find for ${topicTitle} (${brand})*`,
-  ];
+  const waHeaders = isNamedEntity
+    ? [
+        `📌 *${brand} — Key Details & Overview*`,
+        `👋 *Quick Overview: ${brand}*`,
+        `✨ *Useful Info & Highlights: ${brand}*`,
+      ]
+    : [
+        `📌 *${topicTitle} — Worth Saving (${brand})*`,
+        `👋 *Quick ${topicTitle} Recommendation: ${brand}*`,
+        `✨ *Helpful Find for ${topicTitle} (${brand})*`,
+      ];
   const waHeader = waHeaders[v];
   const waPitchSuffix = shortPitch && customPoints.length < 2 ? ` (${lowercaseFirst(shortPitch)})` : '';
-  const waIntro = hasRichDraft
-    ? sentences.slice(0, 2).join(' ')
-    : `Sharing this in case anyone here is looking for a solid option for *${topic}* — *${brand}*${waPitchSuffix} is genuinely worth checking out:`;
+  const waIntro = hasRichDraft && sentences[0]
+    ? truncateToChars(leadContext || sentences.slice(0, 2).join(' '), 230).text
+    : `Sharing this in case anyone here is looking for reliable info on *${topic}* — *${brand}*${waPitchSuffix} is worth checking out:`;
 
-  const waBullets = allPoints
+  const waBulletSource = bulletPool.length >= 2 ? bulletPool : allPoints;
+  const waBullets = waBulletSource
     .slice(0, 3)
-    .map((p) => `✅ ${shortenForMobileBullet(p, 88)}`)
+    .map((p) => `✅ ${shortenForMobileBullet(p, 105)}`)
     .join('\n');
 
-  const whatsAppForward = `${waHeader}\n\n${waIntro}\n\n${waBullets}\n\n🔗 Check it out: ${cleanUrl}\n_${domain.waInvite}_`;
+  const whatsAppForward = `${waHeader}\n\n${waIntro}\n\n${waBullets}\n\n🔗 Explore here: ${cleanUrl}\n_${domain.waInvite}_`;
 
   // -------------------------------------------------------------------------
-  // 3. X (Twitter) Mini-Thread (Punchy micro-hooks, distinct insights, <= 275 chars each)
+  // 3. X (Twitter) Mini-Thread (Punchy, grounded insights, <= 275 chars each)
   // -------------------------------------------------------------------------
-  const xOpeners = [
-    `1/4 Half the stress around ${topic} comes from ${domain.painPoint}.\n\nHere’s why ${brand} makes it way simpler 🧵👇`,
-    `1/4 Most ${domain.audience} don’t need more ${topic} noise.\n\nThey need one ${domain.noun} that actually delivers. A quick breakdown 🧵👇`,
-    `1/4 If you’re exploring ${topic} right now, skip the guesswork.\n\nHere’s what actually works with ${brand} 🧵👇`,
-  ];
+  const xOpeners = isNamedEntity
+    ? [
+        `1/4 Everything key about ${brand}—without digging through cluttered pages.\n\nHere’s a quick grounded breakdown 🧵👇`,
+        `1/4 Worth knowing for ${domain.audience}:\n\nWhat ${brand} highlights directly on its page 🧵👇`,
+        `1/4 Quick 30-second overview of ${brand}.\n\nKey highlights straight from the source 🧵👇`,
+      ]
+    : [
+        `1/4 Half the stress around ${topic} comes from ${domain.painPoint}.\n\nHere’s how ${brand} keeps it clear and dependable 🧵👇`,
+        `1/4 Most ${domain.audience} don’t need more ${topic} noise.\n\nHere’s a practical breakdown of ${brand} 🧵👇`,
+        `1/4 If you’re exploring ${topic} right now, skip the guesswork.\n\nHere’s what stands out about ${brand} 🧵👇`,
+      ];
 
-  const xPoint1 = allPoints[0] || `Keep ${topic} clear and focused on real results`;
-  const xPoint2 = allPoints[1] || domainPoints[1] || `Stay consistent without wasting hours`;
-  const xPoint3 = allPoints[2] || domainPoints[2] || `Focus on fundamentals that stick`;
+  const xSummary =
+    sentences[0] && sentences[0].length <= 225
+      ? capitalizeFirst(cleanSentenceEnd(sentences[0]))
+      : liBullets[0] || allPoints[0] || `Keep ${topic} clear and focused on real results`;
+  const xPointA = liBullets[0] && !xSummary.toLowerCase().includes(liBullets[0].toLowerCase())
+    ? liBullets[0]
+    : allPoints[1] || domainPoints[0];
+  const xPointB = liBullets[1] || allPoints[2] || domainPoints[1] || `Focus on verified fundamentals`;
 
   const tweet1 = truncateToChars(xOpeners[v], 275).text;
-  const tweet2 = truncateToChars(
-    `2/4 Clarity beats clutter.\n\n${xPoint1}.`,
-    275
-  ).text;
+  const tweet2 = truncateToChars(`2/4 The overview:\n\n${xSummary}.`, 275).text;
   const tweet3 = truncateToChars(
-    `3/4 What keeps ${domain.audience} coming back:\n\n• ${shortenForMobileBullet(xPoint2, 110)}\n• ${shortenForMobileBullet(xPoint3, 110)}`,
+    `3/4 Key highlights:\n\n• ${shortenForMobileBullet(xPointA, 110)}\n• ${shortenForMobileBullet(xPointB, 110)}`,
     275
   ).text;
   const tweet4 = truncateToChars(
-    `4/4 Ready to ${domain.actionVerb} ${topic} without the guesswork?\n\nTake a look at ${brand} 👉 ${cleanUrl}\n\nBookmark or repost 1/4 if this saved you time.`,
+    isNamedEntity
+      ? `4/4 Want to explore full details, programs, or updates?\n\nVisit ${brand} 👉 ${cleanUrl}\n\nBookmark 1/4 for quick reference.`
+      : `4/4 Ready to ${domain.actionVerb} ${topic} without the guesswork?\n\nTake a look at ${brand} 👉 ${cleanUrl}\n\nBookmark or repost 1/4 if this helped.`,
     275
   ).text;
 
@@ -2041,6 +2328,10 @@ export function generateDistributionPack({
     xThread: [tweet1, tweet2, tweet3, tweet4],
     detectedDomain: domain.id,
   };
+}
+
+function leadShouldIncludeS1(sentences = []) {
+  return Boolean(sentences[0] && sentences[0].length < 125 && sentences[1]);
 }
 
 function inferTopicFromInputs(title = '', rawDraft = '', url = '') {
@@ -2073,13 +2364,14 @@ function inferTopicFromInputs(title = '', rawDraft = '', url = '') {
 }
 
 function buildDirectAnswer({ title = '', rawDraft = '', keyword = '', url = '', pageContext = '' }) {
-  const sentences = splitIntoSentences(rawDraft);
+  const parsed = parseStructuredDraft(rawDraft);
+  const sentences = parsed.proseSentences;
   const ctx = parseContextSignals(pageContext);
   if (sentences.length >= 2) {
     return sentences.slice(0, 2).join(' ');
   }
   const brand = capitalizeFirst(extractBrandLabel(url, title));
-  const rawPhrase = rawDraft.trim().replace(/[.!?]+$/, '');
+  const rawPhrase = rawDraft.replace(/^#+\s*/gm, '').trim().replace(/[.!?]+$/, '');
   const topic = keyword.trim() || title.split(/[|\-—:]/)[0]?.trim() || brand;
 
   if (sentences.length === 1 && sentences[0].split(/\s+/).length >= 5) {
@@ -2126,15 +2418,22 @@ export function optimizePublishPackage({
 }) {
   const fluff = analyzeAiFluff(rawDraft);
   const deRobotizedDraft = fluff.cleanedText || rawDraft;
+  const parsedDraft = parseStructuredDraft(deRobotizedDraft);
 
-  const draftSentences = splitIntoSentences(deRobotizedDraft);
+  const draftSentences = parsedDraft.proseSentences;
   const inferredTitle =
     title.trim() ||
-    (draftSentences[0] ? truncateToChars(draftSentences[0], 56).text.replace(/\.\.\.$/, '') : '') ||
+    parsedDraft.explicitH1 ||
+    (draftSentences[0]
+      ? toTitleCase(truncateToChars(draftSentences[0].replace(/[.!?]+$/, ''), 56).text.replace(/\.\.\.$/, ''))
+      : '') ||
     extractBrandLabel(url, '');
   const effectiveKeyword = keyword.trim() || inferTopicFromInputs(inferredTitle, deRobotizedDraft, url);
 
-  const seedMeta = existingMeta.trim() || draftSentences.slice(0, 2).join(' ');
+  const seedMeta =
+    existingMeta.trim().length >= 90
+      ? existingMeta.trim()
+      : draftSentences.slice(0, 2).join(' ') || existingMeta.trim();
 
   const fixedSnippet = autoFixTitleMeta({
     title: inferredTitle,
@@ -2160,10 +2459,14 @@ export function optimizePublishPackage({
   });
 
   const ctx = parseContextSignals(pageContext);
-  const enrichedDraftForSocial =
-    ctx.sections.length && draftSentences.length <= 1
-      ? `${deRobotizedDraft} Key sections include ${ctx.sections.slice(0, 3).join(', ')}.`
-      : deRobotizedDraft;
+  const extraParts = [deRobotizedDraft];
+  if (ctx.wikiSummary && !deRobotizedDraft.toLowerCase().includes(ctx.wikiSummary.slice(0, 30).toLowerCase())) {
+    extraParts.push(ctx.wikiSummary);
+  }
+  if (ctx.sections.length && draftSentences.length <= 1 && parsedDraft.bulletFacts.length === 0) {
+    extraParts.push(ctx.sections.slice(0, 4).map((s) => `- ${s}`).join('\n'));
+  }
+  const enrichedDraftForSocial = extraParts.filter(Boolean).join('\n');
 
   const baseDistArgs = {
     title: inferredTitle || fixedSnippet.title,
@@ -2171,6 +2474,7 @@ export function optimizePublishPackage({
     rawDraft: enrichedDraftForSocial,
     keyword: effectiveKeyword,
     url,
+    pageContext,
     variation,
   };
 

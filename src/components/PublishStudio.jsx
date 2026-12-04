@@ -63,8 +63,11 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
   // Grounded context captured from URL fetch (kept in state for single-call Gemini grounding)
   const [fetchedPageContext, setFetchedPageContext] = useState('');
+  const [fetchedMetaDesc, setFetchedMetaDesc] = useState('');
   const [urlStatus, setUrlStatus] = useState({ state: 'idle', message: '' });
   const lastFetchedUrlRef = useRef('');
+  const lastAutoDraftRef = useRef('');
+  const inFlightFetchRef = useRef(null);
 
   // Complete upfront optimization state (all tabs + all 3 angles stored at once)
   const [activeTab, setActiveTab] = useState('seo'); // 'seo' | 'share' | 'coach'
@@ -93,9 +96,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
       keyword,
       url,
       pageContext: fetchedPageContext,
+      existingMeta: fetchedMetaDesc,
       postStyle,
     });
-  }, [title, rawDraft, keyword, url, fetchedPageContext, postStyle]);
+  }, [title, rawDraft, keyword, url, fetchedPageContext, fetchedMetaDesc, postStyle]);
 
   // Active values (Gemini result takes priority when present, else browser engine)
   const activeSeoTitle = editedSeoTitle || geminiResult?.seoTitle || basePackage?.seoTitle || '';
@@ -122,7 +126,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     '18px Arial, sans-serif'
   );
   const mobileMeta = truncateToChars(
-    activeMeta || rawDraft.trim() || 'Your concise search description appears here.',
+    activeMeta || fetchedMetaDesc || rawDraft.trim() || 'Your concise search description appears here.',
     156
   );
   const desktopTitle = truncateToPixels(
@@ -131,49 +135,71 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     '20px Arial, sans-serif'
   );
   const desktopMeta = truncateToPixels(
-    activeMeta || rawDraft.trim() || 'Your concise search description appears here.',
+    activeMeta || fetchedMetaDesc || rawDraft.trim() || 'Your concise search description appears here.',
     DESKTOP_META_MAX_PX,
     '14px Arial, sans-serif'
   );
   const waTitle = truncateToChars(activeSeoTitle || title.trim() || getDomain(url), 64);
   const waMeta = truncateToChars(
-    activeMeta || rawDraft.trim() || 'Link preview description ready to share.',
+    activeMeta || fetchedMetaDesc || rawDraft.trim() || 'Link preview description ready to share.',
     115
   );
 
   // Live URL fetch helper
-  const runUrlFetch = async (candidateUrl, forceReplace = false) => {
+  const runUrlFetch = (candidateUrl, forceReplace = false) => {
     const clean = normalizeUrl(candidateUrl);
-    if (!isValidHttpUrl(clean)) return null;
-    if (!forceReplace && lastFetchedUrlRef.current === clean) return null;
+    if (!isValidHttpUrl(clean)) return Promise.resolve(null);
+    if (!forceReplace && inFlightFetchRef.current?.url === clean) {
+      return inFlightFetchRef.current.promise;
+    }
+    if (!forceReplace && lastFetchedUrlRef.current === clean) return Promise.resolve(null);
     lastFetchedUrlRef.current = clean;
 
-    setUrlStatus({ state: 'loading', message: 'Reading page...' });
-    try {
-      const meta = await fetchUrlMetadata(clean);
-      setUrl(meta.url);
-      if (meta.title) {
-        setTitle((prev) => (forceReplace || !prev.trim() ? meta.title : prev));
+    const promise = (async () => {
+      setUrlStatus({ state: 'loading', message: 'Reading page content...' });
+      try {
+        const meta = await fetchUrlMetadata(clean);
+        setUrl(meta.url);
+        if (meta.title) {
+          setTitle((prev) => (forceReplace || !prev.trim() ? meta.title : prev));
+        }
+        const fullDraft = (meta.rawDraft || meta.description || '').trim();
+        if (fullDraft) {
+          setRawDraft((prev) =>
+            forceReplace || !prev.trim() || prev === lastAutoDraftRef.current ? fullDraft : prev
+          );
+          lastAutoDraftRef.current = fullDraft;
+        }
+        if (meta.keyword) {
+          setKeyword((prev) => (forceReplace || !prev.trim() ? meta.keyword : prev));
+        }
+        setFetchedMetaDesc(meta.description || '');
+        setFetchedPageContext(meta.pageContext || '');
+        const wordCount = fullDraft ? fullDraft.split(/\s+/).filter(Boolean).length : 0;
+        setUrlStatus({
+          state: 'done',
+          message:
+            meta.source === 'live'
+              ? wordCount >= 35
+                ? `Loaded page info (${wordCount} words)`
+                : 'Loaded page details'
+              : wordCount >= 35
+                ? `Loaded public info (${wordCount} words)`
+                : 'Ready from URL structure',
+        });
+        return meta;
+      } catch {
+        setUrlStatus({ state: 'error', message: 'Could not read URL — add notes below' });
+        return null;
+      } finally {
+        if (inFlightFetchRef.current?.url === clean) {
+          inFlightFetchRef.current = null;
+        }
       }
-      if (meta.description) {
-        setRawDraft((prev) => (forceReplace || !prev.trim() ? meta.description : prev));
-      }
-      if (meta.keyword) {
-        setKeyword((prev) => (forceReplace || !prev.trim() ? meta.keyword : prev));
-      }
-      setFetchedPageContext(meta.pageContext || '');
-      setUrlStatus({
-        state: 'done',
-        message:
-          meta.source === 'live'
-            ? 'Loaded page details'
-            : 'Ready from URL structure',
-      });
-      return meta;
-    } catch {
-      setUrlStatus({ state: 'error', message: 'Could not read URL — add notes below' });
-      return null;
-    }
+    })();
+
+    inFlightFetchRef.current = { url: clean, promise };
+    return promise;
   };
 
   // Auto-fetch on URL entry (debounced)
@@ -206,12 +232,21 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     let nextKw = keyword;
     let nextContext = fetchedPageContext;
 
-    if (url.trim() && isValidHttpUrl(url) && lastFetchedUrlRef.current !== normalizeUrl(url)) {
-      const fetched = await runUrlFetch(url);
+    const cleanUrlInput = normalizeUrl(url);
+    if (url.trim() && isValidHttpUrl(url)) {
+      let fetched = null;
+      if (inFlightFetchRef.current?.url === cleanUrlInput) {
+        fetched = await inFlightFetchRef.current.promise;
+      } else if (lastFetchedUrlRef.current !== cleanUrlInput) {
+        fetched = await runUrlFetch(url);
+      }
       if (fetched) {
         nextUrl = fetched.url || nextUrl;
         if (!nextTitle.trim() && fetched.title) nextTitle = fetched.title;
-        if (!nextDraft.trim() && fetched.description) nextDraft = fetched.description;
+        const fetchedFullDraft = (fetched.rawDraft || fetched.description || '').trim();
+        if ((!nextDraft.trim() || nextDraft === lastAutoDraftRef.current) && fetchedFullDraft) {
+          nextDraft = fetchedFullDraft;
+        }
         if (!nextKw.trim() && fetched.keyword) nextKw = fetched.keyword;
         nextContext = fetched.pageContext || nextContext;
       }
@@ -241,11 +276,14 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
 
   const handleClear = () => {
     lastFetchedUrlRef.current = '';
+    lastAutoDraftRef.current = '';
+    inFlightFetchRef.current = null;
     setUrl('');
     setRawDraft('');
     setTitle('');
     setKeyword('');
     setFetchedPageContext('');
+    setFetchedMetaDesc('');
     setUrlStatus({ state: 'idle', message: '' });
     setGeminiResult(null);
     setHasGenerated(false);
@@ -391,7 +429,9 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
                     setUrl(next);
                     if (!next.trim()) {
                       lastFetchedUrlRef.current = '';
+                      inFlightFetchRef.current = null;
                       setFetchedPageContext('');
+                      setFetchedMetaDesc('');
                       setUrlStatus({ state: 'idle', message: '' });
                     }
                   }}
@@ -416,11 +456,11 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
             </div>
           </div>
 
-          {/* 2. Raw Draft (Optional) */}
+          {/* 2. Raw Draft (Auto-filled from website info or manual notes) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label htmlFor="input-draft" className="text-xs font-bold text-slate-700">
-                Raw Draft <span className="font-normal text-slate-400">(optional notes or copy)</span>
+                Raw Draft <span className="font-normal text-slate-400">(auto-filled from site or edit notes)</span>
               </label>
               <span className="text-[11px] text-slate-400">
                 {rawDraft.trim() ? rawDraft.trim().split(/\s+/).length : 0} words
@@ -428,10 +468,10 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
             </div>
             <textarea
               id="input-draft"
-              rows={6}
+              rows={7}
               value={rawDraft}
               onChange={(e) => setRawDraft(e.target.value)}
-              placeholder="Paste your rough draft, product notes, or leave blank if using a URL..."
+              placeholder="Website details will load here automatically when you fetch a URL, or paste your own notes..."
               className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
             />
           </div>

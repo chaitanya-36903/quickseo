@@ -143,7 +143,7 @@ async function tryGenerateWithModel(
 
   const baseGenConfig = {
     temperature: 0.3,
-    maxOutputTokens: expectJson ? 1800 : 64,
+    maxOutputTokens: expectJson ? 2200 : 64,
     thinkingConfig: { thinkingBudget: 0 },
     ...(expectJson ? { responseMimeType: 'application/json' } : {}),
     ...(expectJson && responseSchema ? { responseSchema } : {}),
@@ -171,7 +171,7 @@ async function tryGenerateWithModel(
     if (/thinking|schema|responseSchema/i.test(errText)) {
       const strippedConfig = {
         temperature: 0.3,
-        maxOutputTokens: expectJson ? 1800 : 64,
+        maxOutputTokens: expectJson ? 2200 : 64,
         ...(expectJson ? { responseMimeType: 'application/json' } : {}),
         ...(expectJson && responseSchema && !/schema|responseSchema/i.test(errText)
           ? { responseSchema }
@@ -348,31 +348,34 @@ export async function optimizeAllWithGemini(
   { title, rawDraft, keyword, url, pageContext = '' }
 ) {
   const cleanUrl = url || 'https://yoursite.com';
+  const boundedDraft = (rawDraft || '').trim().slice(0, 3500);
+  const boundedContext = (pageContext || '').trim().slice(0, 1800);
 
-  const prompt = `Generate the complete optimization package in ONE response based STRICTLY on the source facts below.
+  const prompt = `Generate the complete optimization package in ONE response based STRICTLY on the source facts below. Use ALL relevant informative details mentioned on the website/draft (offerings, features, programs, facts, location, key highlights, audience) across BOTH the SEO optimization outputs AND the social media posts.
 
 SOURCE INPUT:
 - Page URL: ${cleanUrl}
 - Page Title (optional): ${title || 'Not provided — derive cleanly from URL/draft'}
 - Target Keyword (optional): ${keyword || 'Not provided — infer main topic from URL/draft'}
-- Raw Draft / Notes: ${rawDraft || 'Not provided'}
-${pageContext ? `- Fetched Page Context:\n${pageContext}` : ''}
+- Website Info / Raw Draft:
+${boundedDraft || 'Not provided'}
+${boundedContext ? `\n- Additional Page Context:\n${boundedContext}` : ''}
 
 OUTPUT REQUIREMENTS:
 1. "seoTitle": 50–58 characters, target topic/keyword near the front, clear & clickable, no cut-off.
-2. "metaDescription": 140–154 characters, grounded benefit summary from source input, no cut-off.
-3. "directAnswer": 2–3 crisp, factual sentences directly answering what this page/business offers and who it helps (structured clearly for search summaries, using zero invented claims).
-4. "headingsMarkdown": Clean Markdown (# H1, ## H2, ### H3 + short 2–3 sentence paragraphs) grounded strictly in the provided text.
-5. "faqs": 3–4 realistic customer FAQs [{"q": "...", "a": "..."}] grounded strictly in the input (never invent prices, hours, or guarantees not stated).
-6. "distributionAngles": Generate ALL THREE angles upfront so switching angles is instant:
-   - "viral": Scroll-stopping contrast/insight hook (first 2 lines <= 135 chars before LinkedIn's fold), grounded points, question, no URL in LinkedIn body.
-   - "tips": Actionable checklist/practical takeaways angle grounded in the input.
-   - "story": Candid, relatable founder/creator perspective grounded ONLY in what the user actually shared (no invented anecdotes or fake dialogue).
+2. "metaDescription": 140–154 characters, grounded benefit summary built from the website info, no cut-off or dangling words.
+3. "directAnswer": 2–3 crisp, factual sentences summarizing who/what this site is, what it specifically offers based on the extracted details, and who it helps (zero invented claims).
+4. "headingsMarkdown": Clean Markdown (# H1, ## H2, ### H3 + informative 2–3 sentence paragraphs) incorporating the real sections and facts from the extracted website content.
+5. "faqs": 3–4 realistic visitor FAQs [{"q": "...", "a": "..."}] directly answering real questions using the concrete facts found in the draft/context (never invent prices, hours, or guarantees not stated).
+6. "distributionAngles": Generate ALL THREE angles upfront grounded in specific details from the Website Info / Raw Draft above:
+   - "viral": Scroll-stopping contrast/insight hook (first 2 lines <= 135 chars before LinkedIn's fold), specific factual highlights from the website, closing question, no URL in LinkedIn body.
+   - "tips": Actionable checklist/practical takeaways angle built from concrete items mentioned on the website.
+   - "story": Candid, relatable perspective highlighting real facts/strengths from the source material (no invented anecdotes or fake dialogue).
    Each angle MUST include:
-   - "linkedInPost": Hook + airy short lines + closing question + note that link is in first comment (DO NOT place ${cleanUrl} inside linkedInPost).
+   - "linkedInPost": Hook + airy short lines highlighting concrete site details + closing question + note that link is in first comment (DO NOT place ${cleanUrl} inside linkedInPost).
    - "linkedInFirstComment": Short natural line + ${cleanUrl} + 3 relevant hashtags.
-   - "whatsAppForward": Short, warm *bold*-formatted WhatsApp message with concise checkmark points + ${cleanUrl}.
-   - "xThread": Exactly 4 punchy tweets ("1/4 ...", "2/4 ...", "3/4 ...", "4/4 ..."), each <= 265 chars, ${cleanUrl} only in "4/4".
+   - "whatsAppForward": Short, warm *bold*-formatted WhatsApp message highlighting real site specifics with checkmark points + ${cleanUrl}.
+   - "xThread": Exactly 4 punchy tweets ("1/4 ...", "2/4 ...", "3/4 ...", "4/4 ..."), each <= 265 chars, sharing specific takeaways from the website, with ${cleanUrl} only in "4/4".
 7. "seoScore": Integer 0–100 honestly rating the user's ORIGINAL input completeness and search readiness.
 8. "humanScore": Integer 0–100 rating how natural and cliché-free the user's original draft is.
 9. "aiCoachFeedback": 3–4 items [{"label": "...", "why": "plain-English reason why this helps clicks/ranking without jargon", "status": "pass" or "warn"}].`;

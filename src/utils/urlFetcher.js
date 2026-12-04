@@ -60,6 +60,143 @@ function extractKeywordSuggestion(title = '', url = '') {
   return words.slice(0, 5).join(' ').toLowerCase();
 }
 
+function isNoiseText(text = '') {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return true;
+  if (/^(menu|search|close|skip to|navigation|cookie|login|log in|sign in|sign up|register|home|back to top|read more|learn more|view all|see all|submit|accept|decline)$/i.test(clean)) {
+    return true;
+  }
+  if (/cookie policy|privacy policy|terms of (use|service)|all rights reserved|enable javascript|your browser does not support|subscribe to our newsletter|follow us on/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+function isUsefulInfoboxValue(label = '', value = '') {
+  if (!label || !value || value.length > 140) return false;
+  return /^(type|established|founded|location|headquarters|campus|industry|products|services|focus|developer|license|motto|website|academic staff)$/i.test(
+    label.trim()
+  );
+}
+
+function hasEntityMatch(queryCandidate = '', returnedTitle = '') {
+  if (!queryCandidate || !returnedTitle) return false;
+  const stop = new Set(['the', 'of', 'in', 'for', 'and', 'official', 'site', 'home', 'page', 'welcome']);
+  const qWords = queryCandidate
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !stop.has(w));
+  const rLower = returnedTitle.toLowerCase();
+  if (qWords.length === 0) return false;
+  const matched = qWords.filter((w) => rLower.includes(w)).length;
+  // Single-word entities must match strongly; multi-word entities need majority overlap
+  return qWords.length === 1 ? matched === 1 && qWords[0].length >= 4 : matched / qWords.length >= 0.6;
+}
+
+function buildStructuredDraft({ title = '', metaDesc = '', sections = [], looseItems = [], maxChars = 2100 }) {
+  const parts = [];
+  const seen = new Set();
+
+  const pushUnique = (text) => {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return false;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    parts.push(clean);
+    return true;
+  };
+
+  if (metaDesc && !isNoiseText(metaDesc)) {
+    pushUnique(metaDesc);
+  } else if (title) {
+    pushUnique(title);
+  }
+
+  for (const sec of sections) {
+    const headingClean = (sec.heading || '').replace(/\s+/g, ' ').trim();
+    const bodyItems = (sec.items || []).filter((item) => {
+      const norm = item.replace(/^-\s*/, '').toLowerCase();
+      return !seen.has(norm);
+    });
+    if (!bodyItems.length) continue;
+
+    if (headingClean && !isNoiseText(headingClean)) {
+      parts.push(`\n## ${headingClean}`);
+    }
+    for (const item of bodyItems) {
+      const isBullet = item.startsWith('- ');
+      const raw = item.replace(/^-\s*/, '').replace(/\s+/g, ' ').trim();
+      const key = raw.toLowerCase();
+      if (!raw || seen.has(key)) continue;
+      seen.add(key);
+      parts.push(isBullet ? `- ${raw}` : raw);
+    }
+    if (parts.join('\n').length >= maxChars) break;
+  }
+
+  for (const item of looseItems) {
+    if (parts.join('\n').length >= maxChars) break;
+    const isBullet = item.startsWith('- ');
+    const raw = item.replace(/^-\s*/, '').replace(/\s+/g, ' ').trim();
+    const key = raw.toLowerCase();
+    if (!raw || seen.has(key)) continue;
+    seen.add(key);
+    parts.push(isBullet ? `- ${raw}` : raw);
+  }
+
+  const combined = parts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (combined.length <= maxChars) return combined;
+  const sliced = combined.slice(0, maxChars);
+  const lastNewline = sliced.lastIndexOf('\n');
+  const lastPeriod = sliced.lastIndexOf('. ');
+  const cut = Math.max(lastNewline, lastPeriod + 1);
+  return (cut > maxChars * 0.65 ? sliced.slice(0, cut) : sliced).trim();
+}
+
+function extractJsonLdSignals(doc) {
+  const facts = [];
+  const faqs = [];
+  let ldDesc = '';
+
+  const scripts = Array.from(doc.querySelectorAll('script[type="application/ld+json"]'));
+  for (const script of scripts.slice(0, 6)) {
+    try {
+      const raw = JSON.parse(script.textContent || '{}');
+      const nodes = Array.isArray(raw) ? raw : raw['@graph'] ? raw['@graph'] : [raw];
+      for (const node of nodes) {
+        if (!node || typeof node !== 'object') continue;
+        if (!ldDesc && typeof node.description === 'string' && node.description.length >= 35) {
+          ldDesc = node.description.replace(/\s+/g, ' ').trim();
+        }
+        if (typeof node.foundingDate === 'string' && node.foundingDate.trim()) {
+          facts.push(`Founded: ${node.foundingDate.trim()}`);
+        }
+        if (node.address && typeof node.address === 'object') {
+          const loc = [node.address.addressLocality, node.address.addressRegion, node.address.addressCountry]
+            .filter(Boolean)
+            .join(', ');
+          if (loc) facts.push(`Location: ${loc}`);
+        }
+        if (Array.isArray(node.mainEntity)) {
+          for (const item of node.mainEntity.slice(0, 4)) {
+            const q = item?.name;
+            const a = item?.acceptedAnswer?.text;
+            if (typeof q === 'string' && typeof a === 'string' && q.length > 8 && a.length > 15) {
+              faqs.push({ q: q.replace(/\s+/g, ' ').trim(), a: a.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON-LD blocks
+    }
+  }
+
+  return { ldDesc, facts: [...new Set(facts)].slice(0, 4), faqs: faqs.slice(0, 4) };
+}
+
 function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const ogTitle =
@@ -73,33 +210,101 @@ function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
     doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
     '';
 
+  const jsonLd = extractJsonLdSignals(doc);
   const h1 = doc.querySelector('h1')?.textContent?.replace(/\s+/g, ' ').trim() || '';
-  const noiseRegex = /^(menu|search|close|skip to|navigation|cookie|login|sign in|home)$/i;
-  const headings = Array.from(doc.querySelectorAll('h2, h3'))
-    .map((el) => el.textContent?.replace(/\s+/g, ' ').trim() || '')
-    .filter((t) => t.length >= 4 && t.length <= 75 && !noiseRegex.test(t))
-    .filter((t, idx, arr) => arr.indexOf(t) === idx)
-    .slice(0, 5);
 
-  const paras = Array.from(doc.querySelectorAll('p'))
-    .map((p) => p.textContent?.replace(/\s+/g, ' ').trim() || '')
-    .filter((t) => t.length >= 45 && t.length <= 360 && !/cookie|privacy policy|javascript/i.test(t))
-    .slice(0, 3);
+  // Remove chrome & non-content blocks before extracting informative sections
+  const bodyClone = doc.body?.cloneNode(true);
+  if (bodyClone) {
+    bodyClone
+      .querySelectorAll('script, style, noscript, svg, iframe, nav, footer, [role="navigation"], [aria-hidden="true"]')
+      .forEach((el) => el.remove());
+  }
 
+  const primaryContainer =
+    bodyClone?.querySelector('main, article, [role="main"]') || bodyClone;
+
+  const sections = [];
+  const headings = [];
+  const looseItems = [];
+  let activeSection = null;
+
+  if (primaryContainer) {
+    const elements = Array.from(primaryContainer.querySelectorAll('h2, h3, p, li, blockquote, dd'));
+    for (const el of elements) {
+      const tag = el.tagName.toLowerCase();
+      const text = el.textContent?.replace(/\s+/g, ' ').trim() || '';
+      if (!text || isNoiseText(text)) continue;
+
+      if (tag === 'h2' || tag === 'h3') {
+        if (text.length >= 4 && text.length <= 85) {
+          if (!headings.includes(text)) headings.push(text);
+          activeSection = { heading: text, items: [] };
+          sections.push(activeSection);
+        }
+        continue;
+      }
+
+      const wordCount = text.split(/\s+/).length;
+      if (tag === 'li') {
+        // Keep substantive informative list items, skip tiny nav links
+        if (wordCount >= 4 && text.length >= 24 && text.length <= 240 && !el.querySelector('ul, ol')) {
+          const formatted = `- ${text}`;
+          if (activeSection && activeSection.items.length < 4) {
+            activeSection.items.push(formatted);
+          } else {
+            looseItems.push(formatted);
+          }
+        }
+        continue;
+      }
+
+      if (text.length >= 38 && text.length <= 480 && wordCount >= 6) {
+        if (activeSection && activeSection.items.length < 3) {
+          activeSection.items.push(text);
+        } else {
+          looseItems.push(text);
+        }
+      }
+    }
+  }
+
+  if (jsonLd.facts.length) {
+    sections.push({
+      heading: 'Key Facts',
+      items: jsonLd.facts.map((f) => `- ${f}`),
+    });
+  }
+
+  const leadDesc = (ogDesc || jsonLd.ldDesc || looseItems.find((i) => !i.startsWith('- ')) || '').trim();
+  const fetchedTitle = (ogTitle || h1 || slugTitle || fallbackBrand).trim();
+
+  const rawDraft = buildStructuredDraft({
+    title: fetchedTitle,
+    metaDesc: leadDesc,
+    sections: sections.slice(0, 8),
+    looseItems: looseItems.slice(0, 12),
+  });
+
+  const cleanHeadings = headings.slice(0, 8);
   const contextParts = [
     h1 ? `H1: ${h1}` : '',
-    headings.length ? `Sections: ${headings.join(' | ')}` : '',
-    ...paras.filter((p) => p !== ogDesc.trim()).slice(0, 2).map((p) => `Excerpt: ${p}`),
+    cleanHeadings.length ? `Sections: ${cleanHeadings.join(' | ')}` : '',
+    ...looseItems
+      .filter((p) => !p.startsWith('- ') && p !== leadDesc)
+      .slice(0, 3)
+      .map((p) => `Excerpt: ${p}`),
+    ...jsonLd.faqs.map((f) => `FAQ: ${f.q} => ${f.a}`),
   ].filter(Boolean);
 
-  if (ogTitle.trim() || ogDesc.trim() || contextParts.length) {
-    const fetchedTitle = (ogTitle || h1 || slugTitle || fallbackBrand).trim();
+  if (ogTitle.trim() || leadDesc || rawDraft.length > 30 || contextParts.length) {
     return {
       url: normalized,
       title: fetchedTitle,
-      description: (ogDesc || paras[0] || '').trim(),
+      description: leadDesc,
+      rawDraft,
       pageContext: contextParts.join('\n'),
-      headings,
+      headings: cleanHeadings,
       keyword: extractKeywordSuggestion(fetchedTitle, normalized),
       source: 'live',
     };
@@ -107,9 +312,146 @@ function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
   return null;
 }
 
+function parseJinaMarkdown(mdText = '', fallbackBrand, slugTitle, normalized) {
+  if (!mdText || mdText.trim().startsWith('{')) return null;
+
+  const titleMatch = mdText.match(/^Title:\s*(.+)$/m);
+  const bodyStart = mdText.indexOf('Markdown Content:');
+  let body = (bodyStart !== -1 ? mdText.slice(bodyStart + 17) : mdText).replace(/\r/g, '');
+  // Multiple passes cleanly handle nested badges/image-links like [![img](u1) Text](u2) and empty [](u)
+  for (let pass = 0; pass < 3; pass++) {
+    body = body
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, ' $1 ');
+  }
+  body = body.replace(/!\[\]|\[\]/g, '');
+
+  const lines = body.split('\n').map((l) => l.trim());
+  const sections = [];
+  const headings = [];
+  const looseItems = [];
+  let h1 = '';
+  let activeSection = null;
+
+  for (const rawLine of lines) {
+    if (!rawLine || /^[-=*_]{3,}$/.test(rawLine)) continue;
+    // Skip residual raw URLs or markdown artifacts
+    if (/^https?:\/\/\S+$/i.test(rawLine)) continue;
+
+    const h1Match = rawLine.match(/^#\s+(.+)/);
+    if (h1Match) {
+      const text = h1Match[1].replace(/\s+/g, ' ').trim();
+      if (!h1 && text.length >= 3 && !isNoiseText(text)) h1 = text;
+      continue;
+    }
+
+    const hSubMatch = rawLine.match(/^#{2,3}\s+(.+)/);
+    if (hSubMatch) {
+      const text = hSubMatch[1].replace(/\s+/g, ' ').trim();
+      if (text.length >= 4 && text.length <= 85 && !isNoiseText(text)) {
+        if (!headings.includes(text)) headings.push(text);
+        activeSection = { heading: text, items: [] };
+        sections.push(activeSection);
+      }
+      continue;
+    }
+
+    if (isNoiseText(rawLine)) continue;
+
+    const bulletMatch = rawLine.match(/^(?:[-*•]|\d+\.)\s+(.+)/);
+    if (bulletMatch) {
+      const cleanBullet = bulletMatch[1]
+        .replace(/`([^`]+)`/g, ' $1 ')
+        .replace(/\*\*|__/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/\s+([.,;:!?)])/g, '$1')
+        .trim();
+      const words = cleanBullet.split(/\s+/).length;
+      if (words >= 4 && cleanBullet.length >= 24 && cleanBullet.length <= 240) {
+        const formatted = `- ${cleanBullet}`;
+        if (activeSection && activeSection.items.length < 4) {
+          activeSection.items.push(formatted);
+        } else {
+          looseItems.push(formatted);
+        }
+      }
+      continue;
+    }
+
+    const cleanPara = rawLine
+      .replace(/`([^`]+)`/g, ' $1 ')
+      .replace(/\*\*|__/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s+([.,;:!?)])/g, '$1')
+      .trim();
+    const wordCount = cleanPara.split(/\s+/).length;
+    if (wordCount >= 6 && cleanPara.length >= 38 && cleanPara.length <= 480) {
+      if (activeSection && activeSection.items.length < 3) {
+        activeSection.items.push(cleanPara);
+      } else {
+        looseItems.push(cleanPara);
+      }
+    }
+  }
+
+  const fetchedTitle = (titleMatch?.[1] || h1 || slugTitle || fallbackBrand).trim();
+  const leadParagraph =
+    looseItems.find((i) => !i.startsWith('- ')) ||
+    sections.flatMap((s) => s.items).find((i) => !i.startsWith('- ')) ||
+    '';
+
+  const rawDraft = buildStructuredDraft({
+    title: fetchedTitle,
+    metaDesc: leadParagraph,
+    sections: sections.slice(0, 8),
+    looseItems: looseItems.slice(0, 12),
+  });
+
+  if (rawDraft.length < 60 && !titleMatch) return null;
+
+  const cleanHeadings = headings.slice(0, 8);
+  const contextParts = [
+    h1 ? `H1: ${h1}` : '',
+    cleanHeadings.length ? `Sections: ${cleanHeadings.join(' | ')}` : '',
+    ...looseItems
+      .filter((p) => !p.startsWith('- ') && p !== leadParagraph)
+      .slice(0, 3)
+      .map((p) => `Excerpt: ${p}`),
+  ].filter(Boolean);
+
+  return {
+    url: normalized,
+    title: fetchedTitle,
+    description: leadParagraph,
+    rawDraft,
+    pageContext: contextParts.join('\n'),
+    headings: cleanHeadings,
+    keyword: extractKeywordSuggestion(fetchedTitle, normalized),
+    source: 'live',
+  };
+}
+
+async function fetchFromJina(normalized, brand, slugTitle) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const res = await fetch(`https://r.jina.ai/${normalized}`, {
+      signal: controller.signal,
+      headers: { Accept: 'text/plain' },
+    });
+    if (!res.ok) throw new Error('Jina failed');
+    const mdText = await res.text();
+    const parsed = parseJinaMarkdown(mdText, brand, slugTitle, normalized);
+    if (!parsed) throw new Error('Empty Jina content');
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchFromMicrolink(normalized, brand, slugTitle) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3200);
+  const timer = setTimeout(() => controller.abort(), 6500);
   try {
     const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(normalized)}`, {
       signal: controller.signal,
@@ -119,11 +461,14 @@ async function fetchFromMicrolink(normalized, brand, slugTitle) {
     const data = json?.data;
     if (data && (data.title || data.description)) {
       const fetchedTitle = (data.title || slugTitle || brand).trim();
+      const desc = (data.description || '').trim();
       return {
         url: normalized,
         title: fetchedTitle,
-        description: (data.description || '').trim(),
+        description: desc,
+        rawDraft: desc,
         pageContext: '',
+        headings: [],
         keyword: extractKeywordSuggestion(fetchedTitle, normalized),
         source: 'live',
       };
@@ -136,7 +481,7 @@ async function fetchFromMicrolink(normalized, brand, slugTitle) {
 
 async function fetchFromAllOrigins(normalized, brand, slugTitle) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timer = setTimeout(() => controller.abort(), 5500);
   try {
     const res = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(normalized)}`, {
       signal: controller.signal,
@@ -153,7 +498,7 @@ async function fetchFromAllOrigins(normalized, brand, slugTitle) {
 
 async function fetchFromCodeTabs(normalized, brand, slugTitle) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timer = setTimeout(() => controller.abort(), 5500);
   try {
     const res = await fetch(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(normalized)}`, {
       signal: controller.signal,
@@ -172,7 +517,7 @@ async function fetchWikiSummary(titleCandidate = '') {
   const clean = titleCandidate.split(/[|\-—:]/)[0]?.trim();
   if (!clean || clean.length < 3 || clean.split(/\s+/).length > 6) return '';
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1800);
+  const timer = setTimeout(() => controller.abort(), 2000);
   try {
     const res = await fetch(
       `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(clean)}`,
@@ -181,12 +526,55 @@ async function fetchWikiSummary(titleCandidate = '') {
     if (!res.ok) return '';
     const data = await res.json();
     if (data?.type === 'disambiguation' || !data?.extract) return '';
-    return data.extract.slice(0, 420).trim();
+    if (!hasEntityMatch(clean, data?.title || clean)) return '';
+    return data.extract.slice(0, 620).trim();
   } catch {
     return '';
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchDuckDuckGoSummary(titleCandidate = '') {
+  const clean = titleCandidate.split(/[|\-—:]/)[0]?.trim();
+  if (!clean || clean.length < 3 || clean.split(/\s+/).length > 6) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2200);
+  try {
+    const res = await fetch(
+      `https://api.duckduckgo.com/?q=${encodeURIComponent(clean)}&format=json&no_html=1&skip_disambig=1`,
+      { signal: controller.signal }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const heading = data?.Heading || '';
+    if (heading && !hasEntityMatch(clean, heading)) return null;
+    const abstract = (data?.AbstractText || '').trim();
+    const facts = (data?.Infobox?.content || [])
+      .filter((item) => isUsefulInfoboxValue(item?.label, item?.value))
+      .map((item) => `- ${item.label.trim()}: ${String(item.value).replace(/\s+/g, ' ').trim()}`)
+      .slice(0, 6);
+    if (!abstract && !facts.length) return null;
+    return { abstract: abstract.slice(0, 680).trim(), facts };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function mergeFetchResults(results = []) {
+  const valid = results.filter(Boolean);
+  if (!valid.length) return null;
+  valid.sort((a, b) => (b.rawDraft?.length || 0) - (a.rawDraft?.length || 0));
+  const best = { ...valid[0] };
+  for (const r of valid.slice(1)) {
+    if (!best.title && r.title) best.title = r.title;
+    if (!best.description && r.description) best.description = r.description;
+    if ((!best.headings || !best.headings.length) && r.headings?.length) best.headings = r.headings;
+    if (!best.pageContext && r.pageContext) best.pageContext = r.pageContext;
+  }
+  return best;
 }
 
 export async function fetchUrlMetadata(rawUrl) {
@@ -199,19 +587,74 @@ export async function fetchUrlMetadata(rawUrl) {
   const brand = extractBrandFromUrl(normalized);
   const slugTitle = humanizeSlug(parsedUrl.pathname);
 
-  let result;
+  const richFetchers = [
+    fetchFromJina(normalized, brand, slugTitle),
+    fetchFromAllOrigins(normalized, brand, slugTitle),
+    fetchFromCodeTabs(normalized, brand, slugTitle),
+  ];
+  const metaFetcher = fetchFromMicrolink(normalized, brand, slugTitle);
+
+  let result = null;
   try {
-    result = await Promise.any([
-      fetchFromAllOrigins(normalized, brand, slugTitle),
-      fetchFromMicrolink(normalized, brand, slugTitle),
-      fetchFromCodeTabs(normalized, brand, slugTitle),
-    ]);
+    // Return immediately when any full-content fetcher succeeds, or settle with Microlink
+    result = await new Promise((resolve, reject) => {
+      const settledRich = [];
+      let metaResult = null;
+      let resolved = false;
+      let finishedCount = 0;
+      const total = richFetchers.length + 1;
+      let graceTimer = null;
+
+      const finish = (val) => {
+        if (resolved) return;
+        resolved = true;
+        if (graceTimer) clearTimeout(graceTimer);
+        resolve(val);
+      };
+
+      const checkDone = () => {
+        if (finishedCount >= total) {
+          const merged = mergeFetchResults([...settledRich, metaResult]);
+          if (merged) finish(merged);
+          else reject(new Error('All fetchers failed'));
+        }
+      };
+
+      richFetchers.forEach((p) => {
+        p.then((val) => {
+          settledRich.push(val);
+          if ((val?.rawDraft?.length || 0) >= 220) {
+            finish(mergeFetchResults([...settledRich, metaResult]));
+          }
+        })
+          .catch(() => {})
+          .finally(() => {
+            finishedCount++;
+            checkDone();
+          });
+      });
+
+      metaFetcher
+        .then((val) => {
+          metaResult = val;
+          // Give HTML/Jina fetchers up to 1.8s extra to return rich body before falling back to Microlink
+          graceTimer = setTimeout(() => {
+            finish(mergeFetchResults([...settledRich, metaResult]));
+          }, 1800);
+        })
+        .catch(() => {})
+        .finally(() => {
+          finishedCount++;
+          checkDone();
+        });
+    });
   } catch {
     const fallbackTitle = slugTitle ? `${slugTitle} — ${brand}` : brand;
     result = {
       url: normalized,
       title: fallbackTitle,
       description: '',
+      rawDraft: '',
       pageContext: '',
       headings: [],
       keyword: slugTitle ? slugTitle.toLowerCase() : '',
@@ -219,13 +662,60 @@ export async function fetchUrlMetadata(rawUrl) {
     };
   }
 
-  if (!result.pageContext || result.pageContext.length < 90) {
-    const wikiExtract = await fetchWikiSummary(result.title || brand);
-    if (wikiExtract) {
-      result.pageContext = [result.pageContext, `Verified Summary: ${wikiExtract}`]
-        .filter(Boolean)
-        .join('\n');
+  const hasExplanatoryLead =
+    /\b(is a|is the|is an|library for|platform for|helps|offers|provides|university for|research university|built for|designed to)\b/i.test(
+      (result.description || result.rawDraft || '').slice(0, 280)
+    );
+
+  // Enrich sparse sites or headline-first pages with verified public overview & facts
+  if (!result.rawDraft || result.rawDraft.length < 420 || !hasExplanatoryLead) {
+    const lookupTitle = result.title || brand;
+    const [wikiExtract, ddg] = await Promise.all([
+      fetchWikiSummary(lookupTitle),
+      fetchDuckDuckGoSummary(lookupTitle),
+    ]);
+
+    const verifiedOverview = ddg?.abstract || wikiExtract || '';
+    const contextAdditions = [];
+
+    if (verifiedOverview && !result.rawDraft?.toLowerCase().includes(verifiedOverview.slice(0, 35).toLowerCase())) {
+      contextAdditions.push(`Verified Summary: ${verifiedOverview}`);
     }
+    if (ddg?.facts?.length) {
+      contextAdditions.push(`Key Facts: ${ddg.facts.map((f) => f.replace(/^-\s*/, '')).join(' | ')}`);
+    }
+
+    if (verifiedOverview && !result.rawDraft?.toLowerCase().includes(verifiedOverview.slice(0, 35).toLowerCase())) {
+      const factSection = ddg?.facts?.length
+        ? `\n## Key Facts\n${ddg.facts.join('\n')}`
+        : '';
+      if (!hasExplanatoryLead) {
+        // Put verified overview first so SEO & social leads explain what the site actually is
+        const pageContent = result.rawDraft?.trim()
+          ? `\n\n## Page Highlights\n${result.rawDraft.trim()}`
+          : '';
+        result.rawDraft = `${verifiedOverview}${factSection}${pageContent}`.slice(0, 2100).trim();
+        if (!result.description || result.description.length < 70 || !hasExplanatoryLead) {
+          result.description = verifiedOverview.split(/(?<=[.!?])\s+/)[0] || result.description;
+        }
+      } else {
+        const extra = [
+          `## Overview\n${verifiedOverview}`,
+          factSection.trim(),
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        result.rawDraft = [result.rawDraft?.trim(), extra].filter(Boolean).join('\n\n').slice(0, 2100).trim();
+      }
+    }
+
+    if (contextAdditions.length) {
+      result.pageContext = [result.pageContext, ...contextAdditions].filter(Boolean).join('\n');
+    }
+  }
+
+  if (!result.rawDraft && result.description) {
+    result.rawDraft = result.description;
   }
 
   return result;
