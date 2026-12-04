@@ -1972,13 +1972,27 @@ function buildDirectAnswer({ title = '', rawDraft = '', keyword = '', url = '' }
   if (sentences.length >= 2) {
     return sentences.slice(0, 2).join(' ');
   }
-  const brand = extractBrandLabel(url, title);
+  const brand = capitalizeFirst(extractBrandLabel(url, title));
+  const rawPhrase = rawDraft.trim().replace(/[.!?]+$/, '');
   const topic = keyword.trim() || title.split(/[|\-—:]/)[0]?.trim() || brand;
+
   if (sentences.length === 1 && sentences[0].split(/\s+/).length >= 8) {
-    return `${capitalizeFirst(sentences[0].replace(/[.!?]+$/, ''))}. Explore ${brand} for clear details on ${topic}.`;
+    const cleanSent = capitalizeFirst(sentences[0].replace(/[.!?]+$/, ''));
+    return brand.toLowerCase() === topic.toLowerCase()
+      ? `${cleanSent}. Visit the page to review full details and next steps.`
+      : `${cleanSent}. Explore ${brand} for clear details on ${topic}.`;
   }
-  const detail = rawDraft.trim() ? ` focused on ${lowercaseFirst(rawDraft.trim().replace(/[.!?]+$/, ''))}` : '';
-  return `${brand} offers ${topic}${detail}. Visit the page to review core offerings and get started quickly.`;
+
+  const sameBrandTopic = brand.toLowerCase() === topic.toLowerCase();
+  const sameDraftTopic = rawPhrase.toLowerCase() === topic.toLowerCase() || rawPhrase.toLowerCase() === brand.toLowerCase();
+
+  if (sameBrandTopic) {
+    const subject = toTitleCase(topic);
+    return `${subject} provides practical options tailored to what you are looking for. Visit the page to explore available details and get started.`;
+  }
+
+  const detail = rawPhrase && !sameDraftTopic ? ` focused on ${lowercaseFirst(rawPhrase)}` : '';
+  return `${brand} covers ${topic}${detail}. Visit the page to review key details and get started.`;
 }
 
 export function optimizePublishPackage({
