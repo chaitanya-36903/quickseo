@@ -197,6 +197,7 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     setEditedPosts({});
     setEditingPlatform(null);
     setAiNote('');
+    setHasGenerated(true);
 
     let nextUrl = url;
     let nextTitle = title;
@@ -235,8 +236,6 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
     } else {
       setGeminiResult(null);
     }
-
-    setHasGenerated(true);
   };
 
   const handleClear = () => {
@@ -618,6 +617,13 @@ export default function PublishStudio({ geminiSettings, onOpenSettings }) {
             </div>
           ) : (
             <>
+              {isOptimizing && (
+                <div className="flex items-center gap-2 rounded-xl bg-indigo-50 border border-indigo-200/80 px-3.5 py-2 text-xs font-semibold text-indigo-700">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>Refining all tabs with Gemini AI...</span>
+                </div>
+              )}
+
               {/* TAB 1: SEO & Share Fixer */}
               {activeTab === 'seo' && (
                 <div className="space-y-4">

@@ -102,6 +102,67 @@ function parseHtmlMeta(html, fallbackBrand, slugTitle, normalized) {
   return null;
 }
 
+async function fetchFromMicrolink(normalized, brand, slugTitle) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
+  try {
+    const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(normalized)}`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error('Microlink failed');
+    const json = await res.json();
+    const data = json?.data;
+    if (data && (data.title || data.description)) {
+      const fetchedTitle = (data.title || slugTitle || brand).trim();
+      return {
+        url: normalized,
+        title: fetchedTitle,
+        description: (data.description || '').trim(),
+        pageContext: '',
+        keyword: extractKeywordSuggestion(fetchedTitle, normalized),
+        source: 'live',
+      };
+    }
+    throw new Error('Empty Microlink metadata');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchFromAllOrigins(normalized, brand, slugTitle) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(normalized)}`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error('AllOrigins failed');
+    const json = await res.json();
+    const parsed = json?.contents ? parseHtmlMeta(json.contents, brand, slugTitle, normalized) : null;
+    if (!parsed) throw new Error('Empty AllOrigins HTML');
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchFromCodeTabs(normalized, brand, slugTitle) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(normalized)}`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error('CodeTabs failed');
+    const html = await res.text();
+    const parsed = html ? parseHtmlMeta(html, brand, slugTitle, normalized) : null;
+    if (!parsed) throw new Error('Empty CodeTabs HTML');
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchUrlMetadata(rawUrl) {
   const normalized = normalizeUrl(rawUrl);
   if (!isValidHttpUrl(normalized)) {
@@ -112,81 +173,21 @@ export async function fetchUrlMetadata(rawUrl) {
   const brand = extractBrandFromUrl(normalized);
   const slugTitle = humanizeSlug(parsedUrl.pathname);
 
-  // Layer 1: Microlink public metadata API (free, CORS-enabled)
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(
-      `https://api.microlink.io/?url=${encodeURIComponent(normalized)}`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (res.ok) {
-      const json = await res.json();
-      const data = json?.data;
-      if (data && (data.title || data.description)) {
-        const fetchedTitle = (data.title || slugTitle || brand).trim();
-        const fetchedDesc = (data.description || '').trim();
-        return {
-          url: normalized,
-          title: fetchedTitle,
-          description: fetchedDesc,
-          keyword: extractKeywordSuggestion(fetchedTitle, normalized),
-          source: 'live',
-        };
-      }
-    }
+    return await Promise.any([
+      fetchFromAllOrigins(normalized, brand, slugTitle),
+      fetchFromMicrolink(normalized, brand, slugTitle),
+      fetchFromCodeTabs(normalized, brand, slugTitle),
+    ]);
   } catch {
-    // Fall through to Layer 2
+    const fallbackTitle = slugTitle ? `${slugTitle} — ${brand}` : brand;
+    return {
+      url: normalized,
+      title: fallbackTitle,
+      description: '',
+      pageContext: '',
+      keyword: slugTitle ? slugTitle.toLowerCase() : '',
+      source: 'slug',
+    };
   }
-
-  // Layer 2: AllOrigins CORS HTML fetch
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(
-      `https://api.allorigins.win/get?url=${encodeURIComponent(normalized)}`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.contents) {
-        const parsed = parseHtmlMeta(json.contents, brand, slugTitle, normalized);
-        if (parsed) return parsed;
-      }
-    }
-  } catch {
-    // Fall through to Layer 3
-  }
-
-  // Layer 3: CodeTabs CORS proxy fallback
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(
-      `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(normalized)}`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (res.ok) {
-      const html = await res.text();
-      if (html) {
-        const parsed = parseHtmlMeta(html, brand, slugTitle, normalized);
-        if (parsed) return parsed;
-      }
-    }
-  } catch {
-    // Fall through to Layer 4
-  }
-
-  // Layer 4: Smart URL brand + slug fallback (works even offline)
-  const fallbackTitle = slugTitle ? `${slugTitle} — ${brand}` : brand;
-  return {
-    url: normalized,
-    title: fallbackTitle,
-    description: '',
-    keyword: slugTitle ? slugTitle.toLowerCase() : '',
-    source: 'slug',
-  };
 }

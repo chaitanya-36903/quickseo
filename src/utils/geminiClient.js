@@ -3,12 +3,6 @@
 const STORAGE_KEY_API = 'quickseo_gemini_api_key';
 const STORAGE_KEY_ENABLED = 'quickseo_gemini_enabled';
 
-const GEMINI_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.8-flash-lite',
-];
 let cachedWorkingModel = null;
 
 export function loadGeminiSettings() {
@@ -104,49 +98,100 @@ async function discoverAvailableModels(apiKey) {
   }
 }
 
-async function tryGenerateWithModel(apiKey, model, { systemInstruction, prompt, responseSchema, expectJson }) {
+const STORAGE_KEY_MODEL = 'quickseo_gemini_model';
+
+function getStoredWorkingModel() {
+  try {
+    return localStorage.getItem(STORAGE_KEY_MODEL) || null;
+  } catch {
+    return null;
+  }
+}
+
+function setStoredWorkingModel(model) {
+  cachedWorkingModel = model;
+  try {
+    if (model) localStorage.setItem(STORAGE_KEY_MODEL, model);
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Gemini request timed out after 12s');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tryGenerateWithModel(
+  apiKey,
+  model,
+  { systemInstruction, prompt, responseSchema, expectJson, timeoutMs = 12000 }
+) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
     apiKey.trim()
   )}`;
 
-  const payload = {
-    ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.3,
-      ...(expectJson ? { responseMimeType: 'application/json' } : {}),
-      ...(expectJson && responseSchema ? { responseSchema } : {}),
-    },
+  const baseGenConfig = {
+    temperature: 0.3,
+    maxOutputTokens: expectJson ? 2200 : 128,
+    thinkingConfig: { thinkingBudget: 0 },
+    ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+    ...(expectJson && responseSchema ? { responseSchema } : {}),
   };
 
-  let res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+  const makePayload = (genConfig) => ({
+    ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: genConfig,
   });
 
-  // If a model rejects responseSchema specifically, retry once with responseMimeType only
-  if (!res.ok && res.status === 400 && responseSchema) {
+  let res = await fetchWithTimeout(
+    endpoint,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(makePayload(baseGenConfig)),
+    },
+    timeoutMs
+  );
+
+  // If a model rejects thinkingConfig or responseSchema, retry cleanly without those optional flags
+  if (!res.ok && res.status === 400) {
     const errText = await res.text().catch(() => '');
-    if (/schema|responseSchema/i.test(errText)) {
-      const fallbackPayload = {
-        ...payload,
-        generationConfig: {
-          temperature: 0.3,
-          responseMimeType: 'application/json',
-        },
+    if (/thinking|schema|responseSchema/i.test(errText)) {
+      const strippedConfig = {
+        temperature: 0.3,
+        maxOutputTokens: expectJson ? 2200 : 128,
+        ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+        ...(expectJson && responseSchema && !/schema|responseSchema/i.test(errText)
+          ? { responseSchema }
+          : {}),
       };
-      res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(fallbackPayload),
-      });
+      res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(makePayload(strippedConfig)),
+        },
+        timeoutMs
+      );
     } else {
       let parsedMsg = `Gemini API returned ${res.status}`;
       try {
         parsedMsg = JSON.parse(errText)?.error?.message || parsedMsg;
       } catch {
-        // ignore parse failure
+        // ignore
       }
       const err = new Error(parsedMsg);
       err.isAuth = isAuthError(res.status, parsedMsg);
@@ -172,16 +217,18 @@ async function tryGenerateWithModel(apiKey, model, { systemInstruction, prompt, 
 }
 
 async function callGemini(apiKey, options) {
-  const initialCandidates = cachedWorkingModel
-    ? [cachedWorkingModel, ...GEMINI_MODELS.filter((m) => m !== cachedWorkingModel)]
-    : GEMINI_MODELS;
+  const stored = cachedWorkingModel || getStoredWorkingModel();
+  const primaryList = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  const initialCandidates = stored
+    ? [stored, ...primaryList.filter((m) => m !== stored).slice(0, 1)]
+    : primaryList;
 
   let lastError = null;
 
   for (const model of initialCandidates) {
     try {
       const out = await tryGenerateWithModel(apiKey, model, options);
-      cachedWorkingModel = model;
+      setStoredWorkingModel(model);
       return out;
     } catch (err) {
       if (err.isAuth) throw err;
@@ -190,12 +237,12 @@ async function callGemini(apiKey, options) {
   }
 
   const discovered = await discoverAvailableModels(apiKey);
-  const extraCandidates = discovered.filter((m) => !initialCandidates.includes(m)).slice(0, 6);
+  const extraCandidates = discovered.filter((m) => !initialCandidates.includes(m)).slice(0, 2);
 
   for (const model of extraCandidates) {
     try {
       const out = await tryGenerateWithModel(apiKey, model, options);
-      cachedWorkingModel = model;
+      setStoredWorkingModel(model);
       return out;
     } catch (err) {
       if (err.isAuth) throw err;
