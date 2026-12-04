@@ -1976,15 +1976,18 @@ function buildDirectAnswer({ title = '', rawDraft = '', keyword = '', url = '' }
   const rawPhrase = rawDraft.trim().replace(/[.!?]+$/, '');
   const topic = keyword.trim() || title.split(/[|\-—:]/)[0]?.trim() || brand;
 
-  if (sentences.length === 1 && sentences[0].split(/\s+/).length >= 8) {
+  if (sentences.length === 1 && sentences[0].split(/\s+/).length >= 5) {
     const cleanSent = capitalizeFirst(sentences[0].replace(/[.!?]+$/, ''));
     return brand.toLowerCase() === topic.toLowerCase()
       ? `${cleanSent}. Visit the page to review full details and next steps.`
-      : `${cleanSent}. Explore ${brand} for clear details on ${topic}.`;
+      : `${cleanSent}. Explore ${brand} for clear details.`;
   }
 
   const sameBrandTopic = brand.toLowerCase() === topic.toLowerCase();
-  const sameDraftTopic = rawPhrase.toLowerCase() === topic.toLowerCase() || rawPhrase.toLowerCase() === brand.toLowerCase();
+  const sameDraftTopic =
+    rawPhrase.toLowerCase() === topic.toLowerCase() ||
+    rawPhrase.toLowerCase() === brand.toLowerCase() ||
+    rawPhrase.toLowerCase().includes(topic.toLowerCase());
 
   if (sameBrandTopic) {
     const subject = toTitleCase(topic);
